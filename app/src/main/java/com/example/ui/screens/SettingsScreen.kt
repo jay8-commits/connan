@@ -51,8 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -76,12 +74,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
+import com.example.model.TtsProviderType
 import com.example.tts.DetectedVoice
 import com.example.tts.ElevenLabsClient
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCrimson
-import com.example.ui.theme.ForgeCyan
 import com.example.ui.theme.ForgeMint
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioOutlineSpecular
@@ -90,8 +88,6 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.viewmodel.DetectionBannerState
 import com.example.ui.viewmodel.MainViewModel
-import java.util.Locale
-import kotlin.math.roundToInt
 
 private val EmeraldSuccess = Color(0xFF10B981)
 
@@ -117,6 +113,11 @@ fun SettingsScreen(
     val isDetectingVoices by viewModel.isDetectingVoices.collectAsStateWithLifecycle()
     val voiceDetectionBanner by viewModel.voiceDetectionBanner.collectAsStateWithLifecycle()
 
+    val phoneVoices by viewModel.phoneVoices.collectAsStateWithLifecycle()
+    val isLoadingPhoneVoices by viewModel.isLoadingPhoneVoices.collectAsStateWithLifecycle()
+    val phoneVoiceLoadError by viewModel.phoneVoiceLoadError.collectAsStateWithLifecycle()
+    val testingVoiceProvider by viewModel.testingVoiceProvider.collectAsStateWithLifecycle()
+
     fun cleanInput(raw: String): String =
         raw.replace("\r", "").replace("\n", "").trim()
 
@@ -128,6 +129,8 @@ fun SettingsScreen(
     var voiceIdInput by remember { mutableStateOf(settings.effectiveVoiceId) }
     var secondaryVoiceIdInput by remember { mutableStateOf(settings.effectiveSecondaryVoiceId) }
     var voiceDropdownExpanded by remember { mutableStateOf(false) }
+    var edgePrimaryVoiceInput by remember { mutableStateOf(settings.effectiveEdgePrimaryVoice) }
+    var edgeSecondaryVoiceInput by remember { mutableStateOf(settings.effectiveEdgeSecondaryVoice) }
     var narrationSpeed by remember { mutableFloatStateOf(settings.narrationSpeed) }
 
     LaunchedEffect(settings) {
@@ -135,7 +138,15 @@ fun SettingsScreen(
         ttsModelId = settings.effectiveTtsModelId
         voiceIdInput = settings.effectiveVoiceId
         secondaryVoiceIdInput = settings.effectiveSecondaryVoiceId
+        edgePrimaryVoiceInput = settings.effectiveEdgePrimaryVoice
+        edgeSecondaryVoiceInput = settings.effectiveEdgeSecondaryVoice
         narrationSpeed = settings.narrationSpeed
+    }
+
+    LaunchedEffect(settings.ttsProvider) {
+        if (settings.ttsProvider == TtsProviderType.PHONE_VOICE && phoneVoices.isEmpty()) {
+            viewModel.refreshPhoneVoices()
+        }
     }
 
     Column(
@@ -158,609 +169,613 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "ElevenLabs TTS proxy, dual voices, custom sprites, BGM, and pronunciation rules",
+                    text = "Voice provider, dual-speaker routing, custom sprites, BGM, and pronunciation rules",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // 1. ELEVENLABS / THIRD-PARTY TTS PROXY & VOICE AUTO-DETECTOR
-            Card(
-                colors = CardDefaults.cardColors(containerColor = StudioSurface),
-                border = BorderStroke(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
-                    )
-                ),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ForgeAmber.copy(alpha = 0.14f))
-                                    .border(1.dp, ForgeAmber.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Key,
-                                    contentDescription = null,
-                                    tint = ForgeAmber,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Text(
-                                text = "ElevenLabs / TTS Proxy",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+            // 1. TTS PROVIDER SWITCH (ElevenLabs / Edge Voice / Phone Voice)
+            TtsProviderSelectorCard(
+                selectedProvider = settings.ttsProvider,
+                onSelectProvider = { viewModel.setTtsProvider(it) }
+            )
+
+            // 2. ACTIVE PROVIDER SETTINGS ONLY (Plus ElevenLabs quota ONLY when ElevenLabs selected)
+            when (settings.ttsProvider) {
+                TtsProviderType.ELEVEN_LABS -> {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
                             )
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.checkAllElevenLabsCredits(ttsBaseUrl) },
-                            enabled = !isCheckingCredits,
-                            modifier = Modifier.testTag("check_credits_button")
-                        ) {
-                            if (isCheckingCredits) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Check Credits",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Text("Check Credits", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Text(
-                        text = "Supports official ElevenLabs keys and third-party proxy endpoints with automatic voice listing & word-level timing.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    OutlinedTextField(
-                        value = ttsBaseUrl,
-                        onValueChange = { raw ->
-                            val clean = cleanInput(raw)
-                            ttsBaseUrl = clean
-                            viewModel.setTtsBaseUrl(clean)
-                        },
-                        label = { Text("TTS Base URL") },
-                        placeholder = { Text("https://api.elevenlabs.io") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tts_base_url_input"),
-                        colors = studioTextFieldColors()
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = newElevenKey,
-                            onValueChange = { newElevenKey = cleanInput(it) },
-                            label = { Text("Add ElevenLabs xi-api-key") },
-                            singleLine = true,
-                            visualTransformation = if (showNewElevenKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { showNewElevenKey = !showNewElevenKey },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (showNewElevenKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = if (showNewElevenKey) "Hide TTS key" else "Show TTS key"
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("elevenlabs_key_input"),
-                            colors = studioTextFieldColors()
-                        )
-                        Button(
-                            onClick = {
-                                viewModel.addElevenLabsKey(newElevenKey, ttsBaseUrl)
-                                newElevenKey = ""
-                            },
-                            modifier = Modifier
-                                .height(52.dp)
-                                .testTag("add_elevenlabs_key_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add key")
-                        }
-                    }
-
-                    // Detect Voices & Credits Button + Voice & TTS Model Inputs
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.detectVoicesAndCredits(
-                                    ttsBaseUrl = ttsBaseUrl,
-                                    draftApiKey = newElevenKey
-                                )
-                            },
-                            enabled = !isDetectingVoices,
-                            border = BorderStroke(1.dp, ForgeAmber.copy(alpha = 0.7f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("detect_voices_button")
-                        ) {
-                            if (isDetectingVoices) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = ForgeAmber
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Detecting Voices & Credits...", color = ForgeAmber, fontWeight = FontWeight.Bold)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = "Detect Voices & Credits",
-                                    tint = ForgeAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Detect Voices & Credits", color = ForgeAmber, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    voiceDetectionBanner?.let { banner ->
-                        DetectionStatusBanner(
-                            state = banner,
-                            modifier = Modifier.testTag("voice_detection_banner")
-                        )
-                    }
-
-                    // Voice Picker Dropdown (combines detected voices + built-in presets)
-                    val voiceOptions: List<DetectedVoice> = remember(detectedVoices) {
-                        if (detectedVoices.isNotEmpty()) {
-                            detectedVoices
-                        } else {
-                            BuiltInPrompts.VOICE_PRESETS.map {
-                                DetectedVoice(voiceId = it.id, name = it.name, category = it.tag)
-                            }
-                        }
-                    }
-                    val activeVoiceDisplay = remember(settings.selectedVoiceId, voiceOptions) {
-                        val match = voiceOptions.firstOrNull { it.voiceId == settings.selectedVoiceId }
-                        if (match != null) {
-                            "${match.name} (${match.category}) • ${match.voiceId}"
-                        } else {
-                            settings.selectedVoiceId
-                        }
-                    }
-
-                    ExposedDropdownMenuBox(
-                        expanded = voiceDropdownExpanded,
-                        onExpandedChange = { voiceDropdownExpanded = !voiceDropdownExpanded },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = activeVoiceDisplay,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = {
-                                Text(
-                                    if (detectedVoices.isNotEmpty()) {
-                                        "Voice Picker (${detectedVoices.size} detected)"
-                                    } else {
-                                        "Voice Picker (Built-in presets — tap Detect Voices)"
-                                    }
-                                )
-                            },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceDropdownExpanded)
-                            },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                .testTag("voice_picker_dropdown"),
-                            colors = studioTextFieldColors()
-                        )
-                        ExposedDropdownMenu(
-                            expanded = voiceDropdownExpanded,
-                            onDismissRequest = { voiceDropdownExpanded = false }
-                        ) {
-                            voiceOptions.forEach { voice ->
-                                val isSelected = voice.voiceId == settings.selectedVoiceId
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = voice.name,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isSelected) ForgeAmber else MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Surface(
-                                                    color = ForgeAmber.copy(alpha = 0.14f),
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = voice.category,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = ForgeAmber,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = voice.voiceId,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        voiceIdInput = voice.voiceId
-                                        viewModel.selectVoiceId(voice.voiceId)
-                                        voiceDropdownExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // ElevenLabs Model Selector (eleven_v4 Default / eleven_v4_turbo / eleven_multilingual_v2)
-                    val activeModelPreset = remember(ttsModelId) {
-                        ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.firstOrNull {
-                            it.id.equals(ttsModelId.trim(), ignoreCase = true)
-                        }
-                    }
-                    ExposedDropdownMenuBox(
-                        expanded = ttsModelDropdownExpanded,
-                        onExpandedChange = { ttsModelDropdownExpanded = !ttsModelDropdownExpanded },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = activeModelPreset?.let { "${it.id} (${it.subtitle})" } ?: ttsModelId,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("ElevenLabs Voice Model") },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = ttsModelDropdownExpanded)
-                            },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                .testTag("tts_model_picker_dropdown"),
-                            colors = studioTextFieldColors()
-                        )
-                        ExposedDropdownMenu(
-                            expanded = ttsModelDropdownExpanded,
-                            onDismissRequest = { ttsModelDropdownExpanded = false }
-                        ) {
-                            ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.forEach { preset ->
-                                val isSelected = ttsModelId.equals(preset.id, ignoreCase = true)
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = preset.title,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isSelected) ForgeAmber else MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = preset.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        ttsModelId = preset.id
-                                        viewModel.setTtsModelId(preset.id)
-                                        ttsModelDropdownExpanded = false
-                                    },
-                                    modifier = Modifier.testTag("tts_model_option_${preset.id}")
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.forEach { preset ->
-                            val isSelected = ttsModelId.equals(preset.id, ignoreCase = true)
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    ttsModelId = preset.id
-                                    viewModel.setTtsModelId(preset.id)
-                                },
-                                label = {
-                                    Text(
-                                        text = when (preset.id) {
-                                            ElevenLabsClient.DEFAULT_TTS_MODEL_ID -> "eleven_v4 (Default)"
-                                            ElevenLabsClient.TURBO_V4_TTS_MODEL_ID -> "eleven_v4_turbo"
-                                            else -> "eleven_multilingual_v2"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = ForgeAmber.copy(alpha = 0.20f),
-                                    selectedLabelColor = ForgeAmber
-                                ),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("tts_model_chip_${preset.id}")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = voiceIdInput,
-                            onValueChange = { raw ->
-                                val clean = cleanInput(raw)
-                                voiceIdInput = clean
-                                viewModel.selectVoiceId(clean)
-                            },
-                            label = { Text("Primary Voice ID (Narrator)") },
-                            placeholder = { Text("N2IVS1w4EtoT3dr4eOWO") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_voice_id_input"),
-                            colors = studioTextFieldColors()
-                        )
-                        OutlinedTextField(
-                            value = ttsModelId,
-                            onValueChange = { raw ->
-                                val clean = cleanInput(raw)
-                                ttsModelId = clean
-                                viewModel.setTtsModelId(clean)
-                            },
-                            label = { Text("TTS Model ID") },
-                            placeholder = { Text("eleven_v4") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("tts_model_id_input"),
-                            colors = studioTextFieldColors()
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = secondaryVoiceIdInput,
-                        onValueChange = { raw ->
-                            val clean = cleanInput(raw)
-                            secondaryVoiceIdInput = clean
-                            viewModel.setSecondaryVoiceId(clean)
-                        },
-                        label = { Text("Secondary Voice ID (Character 2 — Optional)") },
-                        placeholder = { Text("Optional Voice ID used when scene.speaker == \"cat\"") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_secondary_voice_id_input"),
-                        colors = studioTextFieldColors()
-                    )
-
-                    if (settings.elevenLabsKeys.isEmpty()) {
-                        Surface(
-                            color = StudioSurfaceElevated,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "No ElevenLabs keys added yet. Add a key above for voice synthesis with word-level alignment.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    } else {
-                        settings.elevenLabsKeys.forEach { entry ->
-                            Surface(
-                                color = StudioSurfaceElevated,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, StudioOutline),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = entry.maskedKey,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        val statusText = when {
-                                            entry.lastError != null -> "Status: ${entry.lastError}"
-                                            entry.remainingChars != null ->
-                                                "${entry.remainingChars} / ${entry.limitChars ?: "?"} chars left (${entry.tier ?: "free"})"
-                                            else -> "Tap Check Credits to verify quota"
-                                        }
-                                        Text(
-                                            text = statusText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (entry.lastError != null) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                ForgeMint
-                                            }
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.removeElevenLabsKey(entry.key) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "Remove Key",
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = StudioSurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, StudioOutline),
-                        modifier = Modifier.fillMaxWidth()
+                        ),
+                        shape = MaterialTheme.shapes.large
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val speedLabel = String.format(Locale.US, "%.2fx", narrationSpeed)
-                            val pacingHint = when {
-                                narrationSpeed < 0.95f -> "Dramatic Slow"
-                                narrationSpeed > 1.05f -> "Viral Fast"
-                                else -> "Natural Balanced"
-                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(ForgeAmber.copy(alpha = 0.14f))
+                                            .border(1.dp, ForgeAmber.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Key,
+                                            contentDescription = null,
+                                            tint = ForgeAmber,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                     Text(
-                                        text = "Narration Speed",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "$pacingHint • Passed to ElevenLabs voice_settings",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = "ElevenLabs / TTS Proxy",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Surface(
-                                    color = ForgeAmber.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .clickable {
-                                            narrationSpeed = 1.0f
-                                            viewModel.setNarrationSpeed(1.0f)
-                                        }
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("narration_speed_reset_badge")
+                                OutlinedButton(
+                                    onClick = { viewModel.checkAllElevenLabsCredits(ttsBaseUrl) },
+                                    enabled = !isCheckingCredits,
+                                    modifier = Modifier.testTag("check_credits_button")
                                 ) {
-                                    Text(
-                                        text = speedLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = ForgeAmber,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    if (isCheckingCredits) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Check Credits",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Check Credits", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            Text(
+                                text = "Supports official ElevenLabs keys and third-party proxy endpoints with automatic voice listing & word-level timing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            OutlinedTextField(
+                                value = ttsBaseUrl,
+                                onValueChange = { raw ->
+                                    val clean = cleanInput(raw)
+                                    ttsBaseUrl = clean
+                                    viewModel.setTtsBaseUrl(clean)
+                                },
+                                label = { Text("TTS Base URL") },
+                                placeholder = { Text("https://api.elevenlabs.io") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tts_base_url_input"),
+                                colors = studioTextFieldColors()
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = newElevenKey,
+                                    onValueChange = { newElevenKey = cleanInput(it) },
+                                    label = { Text("Add ElevenLabs xi-api-key") },
+                                    singleLine = true,
+                                    visualTransformation = if (showNewElevenKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { showNewElevenKey = !showNewElevenKey },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showNewElevenKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showNewElevenKey) "Hide TTS key" else "Show TTS key"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("elevenlabs_key_input"),
+                                    colors = studioTextFieldColors()
+                                )
+                                Button(
+                                    onClick = {
+                                        viewModel.addElevenLabsKey(newElevenKey, ttsBaseUrl)
+                                        newElevenKey = ""
+                                    },
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("add_elevenlabs_key_button")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add key")
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.detectVoicesAndCredits(
+                                            ttsBaseUrl = ttsBaseUrl,
+                                            draftApiKey = newElevenKey
+                                        )
+                                    },
+                                    enabled = !isDetectingVoices,
+                                    border = BorderStroke(1.dp, ForgeAmber.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("detect_voices_button")
+                                ) {
+                                    if (isDetectingVoices) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = ForgeAmber
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Detecting Voices & Credits...", color = ForgeAmber, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = "Detect Voices & Credits",
+                                            tint = ForgeAmber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Detect Voices & Credits", color = ForgeAmber, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            voiceDetectionBanner?.let { banner ->
+                                DetectionStatusBanner(
+                                    state = banner,
+                                    modifier = Modifier.testTag("voice_detection_banner")
+                                )
+                            }
+
+                            val voiceOptions: List<DetectedVoice> = remember(detectedVoices) {
+                                if (detectedVoices.isNotEmpty()) {
+                                    detectedVoices
+                                } else {
+                                    BuiltInPrompts.VOICE_PRESETS.map {
+                                        DetectedVoice(voiceId = it.id, name = it.name, category = it.tag)
+                                    }
+                                }
+                            }
+                            val activeVoiceDisplay = remember(settings.selectedVoiceId, voiceOptions) {
+                                val match = voiceOptions.firstOrNull { it.voiceId == settings.selectedVoiceId }
+                                if (match != null) {
+                                    "${match.name} (${match.category}) • ${match.voiceId}"
+                                } else {
+                                    settings.selectedVoiceId
+                                }
+                            }
+
+                            ExposedDropdownMenuBox(
+                                expanded = voiceDropdownExpanded,
+                                onExpandedChange = { voiceDropdownExpanded = !voiceDropdownExpanded },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = activeVoiceDisplay,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = {
+                                        Text(
+                                            if (detectedVoices.isNotEmpty()) {
+                                                "Voice Picker (${detectedVoices.size} detected)"
+                                            } else {
+                                                "Voice Picker (Built-in presets — tap Detect Voices)"
+                                            }
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceDropdownExpanded)
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                        .testTag("voice_picker_dropdown"),
+                                    colors = studioTextFieldColors()
+                                )
+                                ExposedDropdownMenu(
+                                    expanded = voiceDropdownExpanded,
+                                    onDismissRequest = { voiceDropdownExpanded = false }
+                                ) {
+                                    voiceOptions.forEach { voice ->
+                                        val isSelected = voice.voiceId == settings.selectedVoiceId
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = voice.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                            color = if (isSelected) ForgeAmber else MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Surface(
+                                                            color = ForgeAmber.copy(alpha = 0.14f),
+                                                            shape = RoundedCornerShape(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = voice.category,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = ForgeAmber,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = voice.voiceId,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                voiceIdInput = voice.voiceId
+                                                viewModel.selectVoiceId(voice.voiceId)
+                                                voiceDropdownExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            val activeModelPreset = remember(ttsModelId) {
+                                ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.firstOrNull {
+                                    it.id.equals(ttsModelId.trim(), ignoreCase = true)
+                                }
+                            }
+                            ExposedDropdownMenuBox(
+                                expanded = ttsModelDropdownExpanded,
+                                onExpandedChange = { ttsModelDropdownExpanded = !ttsModelDropdownExpanded },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = activeModelPreset?.let { "${it.id} (${it.subtitle})" } ?: ttsModelId,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("ElevenLabs Voice Model") },
+                                    trailingIcon = {
+                                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = ttsModelDropdownExpanded)
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                        .testTag("tts_model_picker_dropdown"),
+                                    colors = studioTextFieldColors()
+                                )
+                                ExposedDropdownMenu(
+                                    expanded = ttsModelDropdownExpanded,
+                                    onDismissRequest = { ttsModelDropdownExpanded = false }
+                                ) {
+                                    ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.forEach { preset ->
+                                        val isSelected = ttsModelId.equals(preset.id, ignoreCase = true)
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = preset.title,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isSelected) ForgeAmber else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = preset.subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                ttsModelId = preset.id
+                                                viewModel.setTtsModelId(preset.id)
+                                                ttsModelDropdownExpanded = false
+                                            },
+                                            modifier = Modifier.testTag("tts_model_option_${preset.id}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ElevenLabsClient.SUPPORTED_TTS_MODEL_PRESETS.forEach { preset ->
+                                    val isSelected = ttsModelId.equals(preset.id, ignoreCase = true)
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            ttsModelId = preset.id
+                                            viewModel.setTtsModelId(preset.id)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = when (preset.id) {
+                                                    ElevenLabsClient.DEFAULT_TTS_MODEL_ID -> "eleven_v4 (Default)"
+                                                    ElevenLabsClient.TURBO_V4_TTS_MODEL_ID -> "eleven_v4_turbo"
+                                                    else -> "eleven_multilingual_v2"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ForgeAmber.copy(alpha = 0.20f),
+                                            selectedLabelColor = ForgeAmber
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("tts_model_chip_${preset.id}")
                                     )
                                 }
                             }
-                            Slider(
-                                value = narrationSpeed,
-                                onValueChange = { raw ->
-                                    narrationSpeed = ((raw * 100f).roundToInt() / 100f).coerceIn(0.85f, 1.15f)
-                                },
-                                onValueChangeFinished = {
-                                    viewModel.setNarrationSpeed(narrationSpeed)
-                                },
-                                valueRange = 0.85f..1.15f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = ForgeAmber,
-                                    activeTrackColor = ForgeAmber,
-                                    inactiveTrackColor = StudioOutline
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("narration_speed_slider")
-                            )
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "0.85x Dramatic",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                OutlinedTextField(
+                                    value = voiceIdInput,
+                                    onValueChange = { raw ->
+                                        val clean = cleanInput(raw)
+                                        voiceIdInput = clean
+                                        viewModel.selectVoiceId(clean)
+                                    },
+                                    label = { Text("Primary Voice ID (Narrator)") },
+                                    placeholder = { Text("N2IVS1w4EtoT3dr4eOWO") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_voice_id_input"),
+                                    colors = studioTextFieldColors()
                                 )
-                                Text(
-                                    text = "1.00x Default",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                OutlinedTextField(
+                                    value = ttsModelId,
+                                    onValueChange = { raw ->
+                                        val clean = cleanInput(raw)
+                                        ttsModelId = clean
+                                        viewModel.setTtsModelId(clean)
+                                    },
+                                    label = { Text("TTS Model ID") },
+                                    placeholder = { Text("eleven_v4") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("tts_model_id_input"),
+                                    colors = studioTextFieldColors()
                                 )
-                                Text(
-                                    text = "1.15x Viral",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            }
+
+                            OutlinedTextField(
+                                value = secondaryVoiceIdInput,
+                                onValueChange = { raw ->
+                                    val clean = cleanInput(raw)
+                                    secondaryVoiceIdInput = clean
+                                    viewModel.setSecondaryVoiceId(clean)
+                                },
+                                label = { Text("Secondary Voice ID (Character 2 — Optional)") },
+                                placeholder = {
+                                    Text("Used for: ${settings.secondarySpeakerNames.joinToString(", ").ifBlank { "cat" }}")
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_secondary_voice_id_input"),
+                                colors = studioTextFieldColors()
+                            )
+
+                            // ElevenLabs Credits / Quota Cards (ONLY shown when ElevenLabs is selected)
+                            if (settings.elevenLabsKeys.isEmpty()) {
+                                Surface(
+                                    color = StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("elevenlabs_credits_empty_card")
+                                ) {
+                                    Text(
+                                        text = "No ElevenLabs keys added yet. Add a key above for voice synthesis with word-level alignment.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            } else {
+                                settings.elevenLabsKeys.forEach { entry ->
+                                    Surface(
+                                        color = StudioSurfaceElevated,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, StudioOutline),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.maskedKey,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                val statusText = when {
+                                                    entry.lastError != null -> "Status: ${entry.lastError}"
+                                                    entry.remainingChars != null ->
+                                                        "${entry.remainingChars} / ${entry.limitChars ?: "?"} chars left (${entry.tier ?: "free"})"
+                                                    else -> "Tap Check Credits to verify quota"
+                                                }
+                                                Text(
+                                                    text = statusText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (entry.lastError != null) {
+                                                        MaterialTheme.colorScheme.error
+                                                    } else {
+                                                        ForgeMint
+                                                    }
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.removeElevenLabsKey(entry.key) },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Remove Key",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            NarrationSpeedSliderBox(
+                                narrationSpeed = narrationSpeed,
+                                subtitle = "Passed to ElevenLabs voice_settings",
+                                onSpeedChange = { narrationSpeed = it },
+                                onSpeedCommit = { viewModel.setNarrationSpeed(it) }
+                            )
+
+                            TestVoiceButton(
+                                isTesting = testingVoiceProvider == TtsProviderType.ELEVEN_LABS,
+                                accentColor = ForgeAmber,
+                                onClick = {
+                                    viewModel.testVoice(
+                                        providerOverride = TtsProviderType.ELEVEN_LABS,
+                                        voiceOverride = voiceIdInput,
+                                        speedOverride = narrationSpeed
+                                    )
+                                },
+                                testTag = "test_voice_elevenlabs_button"
+                            )
+
+                            Button(
+                                onClick = {
+                                    viewModel.saveTtsSettings(
+                                        ttsBaseUrl = ttsBaseUrl,
+                                        ttsModelId = ttsModelId,
+                                        selectedVoiceId = voiceIdInput,
+                                        secondaryVoiceId = secondaryVoiceIdInput,
+                                        narrationSpeed = narrationSpeed
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("save_settings_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral)
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = "Save Audio Settings")
+                                Spacer(Modifier.width(8.dp))
+                                Text("Save Audio & Voice Settings", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
+                }
 
-                    Button(
-                        onClick = {
-                            viewModel.saveTtsSettings(
-                                ttsBaseUrl = ttsBaseUrl,
-                                ttsModelId = ttsModelId,
-                                selectedVoiceId = voiceIdInput,
-                                secondaryVoiceId = secondaryVoiceIdInput,
-                                narrationSpeed = narrationSpeed
-                            )
+                TtsProviderType.EDGE_VOICE -> {
+                    EdgeVoiceSettingsCard(
+                        primaryVoice = edgePrimaryVoiceInput,
+                        secondaryVoice = edgeSecondaryVoiceInput,
+                        narrationSpeed = narrationSpeed,
+                        isTesting = testingVoiceProvider == TtsProviderType.EDGE_VOICE,
+                        onPrimaryVoiceChange = { v ->
+                            edgePrimaryVoiceInput = v
+                            viewModel.setEdgePrimaryVoice(v)
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("save_settings_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral)
-                    ) {
-                        Icon(Icons.Rounded.Save, contentDescription = "Save Audio Settings")
-                        Spacer(Modifier.width(8.dp))
-                        Text("Save Audio & Voice Settings", fontWeight = FontWeight.Bold)
-                    }
+                        onSecondaryVoiceChange = { v ->
+                            edgeSecondaryVoiceInput = v
+                            viewModel.setEdgeSecondaryVoice(v)
+                        },
+                        onSpeedChange = { narrationSpeed = it },
+                        onSpeedCommit = { viewModel.setNarrationSpeed(it) },
+                        onTestVoice = {
+                            viewModel.testVoice(
+                                providerOverride = TtsProviderType.EDGE_VOICE,
+                                voiceOverride = edgePrimaryVoiceInput,
+                                speedOverride = narrationSpeed
+                            )
+                        }
+                    )
+                }
+
+                TtsProviderType.PHONE_VOICE -> {
+                    PhoneVoiceSettingsCard(
+                        voices = phoneVoices,
+                        isLoading = isLoadingPhoneVoices,
+                        loadError = phoneVoiceLoadError,
+                        primaryVoice = settings.effectivePhonePrimaryVoice,
+                        secondaryVoice = settings.effectivePhoneSecondaryVoice,
+                        narrationSpeed = narrationSpeed,
+                        isTesting = testingVoiceProvider == TtsProviderType.PHONE_VOICE,
+                        onRefreshVoices = { viewModel.refreshPhoneVoices() },
+                        onSelectPrimaryVoice = { viewModel.setPhonePrimaryVoice(it) },
+                        onSelectSecondaryVoice = { viewModel.setPhoneSecondaryVoice(it) },
+                        onSpeedChange = { narrationSpeed = it },
+                        onSpeedCommit = { viewModel.setNarrationSpeed(it) },
+                        onTestVoice = {
+                            viewModel.testVoice(
+                                providerOverride = TtsProviderType.PHONE_VOICE,
+                                voiceOverride = settings.effectivePhonePrimaryVoice,
+                                speedOverride = narrationSpeed
+                            )
+                        }
+                    )
                 }
             }
 
-            // 2. CUSTOM PNG CHARACTER SPRITE MANAGER
+            // 3. VIDEO QUALITY & CAPTION STYLE PRESETS
+            VideoQualityAndCaptionSettingsCard(
+                selectedQuality = settings.videoQuality,
+                selectedCaptionStyle = settings.captionStyle,
+                onSelectQuality = { viewModel.setVideoQuality(it) },
+                onSelectCaptionStyle = { viewModel.setCaptionStyle(it) }
+            )
+
+            // 4. EDITABLE SECONDARY SPEAKER MAP (Applies to every provider)
+            SecondarySpeakerMapCard(
+                speakers = settings.secondarySpeakerNames,
+                onAddSpeaker = { viewModel.addSecondarySpeaker(it) },
+                onRemoveSpeaker = { viewModel.removeSecondarySpeaker(it) },
+                onResetDefaults = { viewModel.resetSecondarySpeakers() }
+            )
+
+            // 4. CUSTOM PNG CHARACTER SPRITE MANAGER
             CharacterSpriteManagerCard(
                 customSpritePaths = settings.customSpritePaths,
                 previewSprites = previewCustomSprites,
@@ -770,14 +785,14 @@ fun SettingsScreen(
                 onToggleStickerOutline = { viewModel.setSpriteStickerOutline(it) }
             )
 
-            // 3. CUSTOM BGM AUDIO STUDIO
+            // 5. CUSTOM BGM AUDIO STUDIO
             CustomBgmCard(
                 customBgmName = settings.customBgmName,
                 onImportBgm = { uri -> viewModel.importCustomBgm(uri) },
                 onClearBgm = { viewModel.clearCustomBgm() }
             )
 
-            // 4. EDITABLE PRONUNCIATION DICTIONARY
+            // 6. EDITABLE PRONUNCIATION DICTIONARY
             PronunciationDictionaryCard(
                 entries = settings.pronunciationDictionary,
                 onUpsertEntry = { orig, spoken -> viewModel.upsertPronunciation(orig, spoken) },

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture 03 - Script Tag JSON</title>
+</head>
+<body>
+  <svg id="stage" viewBox="0 0 1080 1920">
+    <rect width="1080" height="1920" fill="#1E293B" />
+  </svg>
+  <script type="application/json" id="storyboard-json">
+  [
+    {
+      "id": 1,
+      "speaker": "elder",
+      "emotion": "wise",
+      "narration": "Hindi nasusukat sa bilis ang tibay ng isang bahay na yari sa kawayan.",
+      "duration": 4.2,
+      "sfx": "SUB_BASS_IMPACT"
+    },
+    {
+      "id": 2,
+      "speaker": "skeptic",
+      "emotion": "doubtful",
+      "narration": "Pero paano kung dumating ang malakas na bagyo mula sa dagat?",
+      "duration": 3.4,
+      "sfx": "BUZZ_ERROR"
+    },
+    {
+      "id": 3,
+      "speaker": "elder",
+      "emotion": "confident",
+      "narration": "Sumasayaw ang kawayan kasabay ng hangin kaya hindi ito agad nababali.",
+      "duration": 3.9,
+      "sfx": "WHOOSH_CUT"
+    },
+    {
+      "id": 4,
+      "speaker": "narrator",
+      "emotion": "calm",
+      "narration": "At doon naunawaan ng lahat ang lihim ng matibay na ugat.",
+      "duration": 3.5,
+      "sfx": "DING_SUCCESS"
+    }
+  ]
+  </script>
+  <script>
+    window.setSceneTimings = function(durations) { window.__timings = durations; };
+    window.setAspectRatio = function(ratio) { window.__aspectRatio = ratio; };
+    window.seekToTime = function(t) { window.__seekTime = t; };
+    window.setSceneTime = function(idx, t) { window.__sceneTime = [idx, t]; };
+    window.__toonforgeReady = true;
+  </script>
+</body>
+</html>

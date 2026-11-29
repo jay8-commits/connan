@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture 02 - Single Narrator 6 Scenes</title>
+</head>
+<body>
+  <svg id="stage" viewBox="0 0 1080 1920">
+    <rect width="1080" height="1920" fill="#111827" />
+  </svg>
+  <script>
+    window.STORYBOARD_SCENES = [
+      {
+        "id": 1,
+        "speaker": "narrator",
+        "emotion": "serious",
+        "narration": "Sa tahimik na baryo sa tabi ng ilog, may lumang parol na laging nakasindi.",
+        "duration": 4.0,
+        "sfx": "SUB_BASS_IMPACT"
+      },
+      {
+        "id": 2,
+        "speaker": "narrator",
+        "emotion": "curious",
+        "narration": "Walang nakakaalam kung sino ang naglalagay ng langis gabi-gabi.",
+        "duration": 3.6,
+        "sfx": "WHOOSH_CUT"
+      },
+      {
+        "id": 3,
+        "speaker": "narrator",
+        "emotion": "tense",
+        "narration": "Isang gabing maulan, biglang namatay ang apoy sa gitna ng hangin.",
+        "duration": 3.8,
+        "sfx": "HEARTBEAT_THUMP"
+      },
+      {
+        "id": 4,
+        "speaker": "narrator",
+        "emotion": "thoughtful",
+        "narration": "Every villager gathered near the wooden bridge to watch the dark sky.",
+        "duration": 3.7,
+        "sfx": "TENSION_RISER"
+      },
+      {
+        "id": 5,
+        "speaker": "narrator",
+        "emotion": "hopeful",
+        "narration": "Then a tiny spark floated down from the hill and lit the lantern again.",
+        "duration": 4.1,
+        "sfx": "POP_CALLOUT"
+      },
+      {
+        "id": 6,
+        "speaker": "narrator",
+        "emotion": "calm",
+        "narration": "Simula noon, natuto silang magbantay at magtulungan hanggang bukang-liwayway.",
+        "duration": 4.3,
+        "sfx": "DING_SUCCESS"
+      }
+    ];
+
+    window.setSceneTimings = function(durations) { window.__timings = durations; };
+    window.setAspectRatio = function(ratio) { window.__aspectRatio = ratio; };
+    window.seekToTime = function(t) { window.__seekTime = t; };
+    window.setSceneTime = function(idx, t) { window.__sceneTime = [idx, t]; };
+    window.__toonforgeReady = true;
+  </script>
+</body>
+</html>

@@ -8,9 +8,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.CaptionStylePreset
+import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.ElevenLabsKeyEntry
 import com.example.model.PronunciationEntry
 import com.example.model.StudioSettings
+import com.example.model.TtsProviderType
+import com.example.model.VideoQualityPreset
+import com.example.tts.EdgeTtsConstants
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -38,6 +43,14 @@ class SettingsDataStore(private val context: Context) {
         val TTS_BASE_URL = stringPreferencesKey("tts_base_url")
         val TTS_MODEL_ID = stringPreferencesKey("tts_model_id")
         val NARRATION_SPEED = floatPreferencesKey("narration_speed")
+        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
+        val EDGE_PRIMARY_VOICE = stringPreferencesKey("edge_primary_voice")
+        val EDGE_SECONDARY_VOICE = stringPreferencesKey("edge_secondary_voice")
+        val PHONE_PRIMARY_VOICE = stringPreferencesKey("phone_primary_voice")
+        val PHONE_SECONDARY_VOICE = stringPreferencesKey("phone_secondary_voice")
+        val SECONDARY_SPEAKERS_JSON = stringPreferencesKey("secondary_speakers_json")
+        val VIDEO_QUALITY = stringPreferencesKey("video_quality")
+        val CAPTION_STYLE = stringPreferencesKey("caption_style")
     }
 
     private fun cleanCredential(raw: String?): String =
@@ -56,7 +69,17 @@ class SettingsDataStore(private val context: Context) {
             customBgmPath = prefs[Keys.CUSTOM_BGM_PATH] ?: "",
             customBgmName = prefs[Keys.CUSTOM_BGM_NAME] ?: "",
             pronunciationDictionary = parsePronunciationDict(prefs[Keys.PRONUNCIATION_DICT_JSON]),
-            narrationSpeed = (prefs[Keys.NARRATION_SPEED] ?: 1.0f).coerceIn(0.85f, 1.15f)
+            narrationSpeed = (prefs[Keys.NARRATION_SPEED] ?: 1.0f).coerceIn(0.85f, 1.15f),
+            ttsProvider = TtsProviderType.fromRaw(prefs[Keys.TTS_PROVIDER]),
+            edgePrimaryVoice = cleanCredential(prefs[Keys.EDGE_PRIMARY_VOICE])
+                .ifBlank { EdgeTtsConstants.DEFAULT_PRIMARY_VOICE },
+            edgeSecondaryVoice = cleanCredential(prefs[Keys.EDGE_SECONDARY_VOICE])
+                .ifBlank { EdgeTtsConstants.DEFAULT_SECONDARY_VOICE },
+            phonePrimaryVoice = cleanCredential(prefs[Keys.PHONE_PRIMARY_VOICE]),
+            phoneSecondaryVoice = cleanCredential(prefs[Keys.PHONE_SECONDARY_VOICE]),
+            secondarySpeakerNames = parseSecondarySpeakers(prefs[Keys.SECONDARY_SPEAKERS_JSON]),
+            videoQuality = VideoQualityPreset.fromRaw(prefs[Keys.VIDEO_QUALITY]),
+            captionStyle = CaptionStylePreset.fromRaw(prefs[Keys.CAPTION_STYLE])
         )
     }
 
@@ -205,10 +228,69 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun setTtsProvider(provider: TtsProviderType) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TTS_PROVIDER] = provider.storageKey
+        }
+    }
+
+    suspend fun setEdgePrimaryVoice(voice: String) {
+        val clean = cleanCredential(voice).ifBlank { EdgeTtsConstants.DEFAULT_PRIMARY_VOICE }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EDGE_PRIMARY_VOICE] = clean
+        }
+    }
+
+    suspend fun setEdgeSecondaryVoice(voice: String) {
+        val clean = cleanCredential(voice)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EDGE_SECONDARY_VOICE] = clean
+        }
+    }
+
+    suspend fun setPhonePrimaryVoice(voice: String) {
+        val clean = cleanCredential(voice)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PHONE_PRIMARY_VOICE] = clean
+        }
+    }
+
+    suspend fun setPhoneSecondaryVoice(voice: String) {
+        val clean = cleanCredential(voice)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PHONE_SECONDARY_VOICE] = clean
+        }
+    }
+
+    suspend fun setSecondarySpeakers(names: List<String>) {
+        val cleaned = normalizeSecondarySpeakerList(names)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SECONDARY_SPEAKERS_JSON] = serializeSecondarySpeakers(cleaned)
+        }
+    }
+
+    suspend fun resetSecondarySpeakers() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SECONDARY_SPEAKERS_JSON] = serializeSecondarySpeakers(DEFAULT_SECONDARY_SPEAKERS)
+        }
+    }
+
     suspend fun resetPronunciationDictionary() {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PRONUNCIATION_DICT_JSON] =
                 serializePronunciationDict(BuiltInPrompts.DEFAULT_PRONUNCIATION_DICTIONARY)
+        }
+    }
+
+    suspend fun setVideoQuality(quality: VideoQualityPreset) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VIDEO_QUALITY] = quality.storageKey
+        }
+    }
+
+    suspend fun setCaptionStyle(captionStyle: CaptionStylePreset) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CAPTION_STYLE] = captionStyle.storageKey
         }
     }
 
@@ -308,6 +390,41 @@ class SettingsDataStore(private val context: Context) {
                 }
             )
         }
+        return arr.toString()
+    }
+
+    private fun normalizeSecondarySpeakerList(raw: List<String>): List<String> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (entry in raw) {
+            val clean = entry.trim()
+            if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                result.add(clean)
+            }
+        }
+        return result
+    }
+
+    private fun parseSecondarySpeakers(json: String?): List<String> {
+        if (json == null) return DEFAULT_SECONDARY_SPEAKERS
+        if (json.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(json)
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+            normalizeSecondarySpeakerList(list)
+        } catch (_: Exception) {
+            DEFAULT_SECONDARY_SPEAKERS
+        }
+    }
+
+    private fun serializeSecondarySpeakers(list: List<String>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
         return arr.toString()
     }
 }

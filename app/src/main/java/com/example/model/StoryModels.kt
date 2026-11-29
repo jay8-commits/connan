@@ -626,6 +626,195 @@ data class ElevenLabsKeyEntry(
         get() = if (key.length <= 10) "****" else "${key.take(6)}...${key.takeLast(4)}"
 }
 
+enum class TtsProviderType(
+    val storageKey: String,
+    val displayName: String,
+    val subtitle: String,
+    val badge: String? = null
+) {
+    ELEVEN_LABS(
+        storageKey = "elevenlabs",
+        displayName = "ElevenLabs",
+        subtitle = "Cloud AI voices with exact word-level timestamps",
+        badge = null
+    ),
+    EDGE_VOICE(
+        storageKey = "edge",
+        displayName = "Edge Voice",
+        subtitle = "Free, no login, no API key (Microsoft Read Aloud)",
+        badge = "EXPERIMENTAL"
+    ),
+    PHONE_VOICE(
+        storageKey = "phone",
+        displayName = "Phone Voice",
+        subtitle = "Free, offline, no login (Android Text-to-Speech)",
+        badge = "OFFLINE"
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): TtsProviderType {
+            val clean = raw?.trim()?.lowercase() ?: return ELEVEN_LABS
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean
+            } ?: ELEVEN_LABS
+        }
+    }
+}
+
+data class PhoneTtsVoiceInfo(
+    val name: String,
+    val localeTag: String,
+    val label: String,
+    val requiresNetwork: Boolean = false
+)
+
+data class TtsFallbackPrompt(
+    val failedProvider: TtsProviderType,
+    val failedSceneNumber: Int,
+    val totalScenes: Int,
+    val reason: String,
+    val availableAlternatives: List<TtsProviderType>,
+    val batchItemsJson: String
+)
+
+enum class VideoQualityPreset(
+    val storageKey: String,
+    val displayName: String,
+    val shortLabel: String,
+    val subtitle: String,
+    val bitrateBps: Int
+) {
+    LOW(
+        storageKey = "low",
+        displayName = "Low (6 Mbps)",
+        shortLabel = "Low 6M",
+        subtitle = "Smaller file & faster encoding",
+        bitrateBps = 6_000_000
+    ),
+    STANDARD(
+        storageKey = "standard",
+        displayName = "Standard (9 Mbps)",
+        shortLabel = "Std 9M",
+        subtitle = "Balanced crispness & size",
+        bitrateBps = 9_000_000
+    ),
+    HIGH(
+        storageKey = "high",
+        displayName = "High (12 Mbps)",
+        shortLabel = "High 12M",
+        subtitle = "Maximum clarity & detail",
+        bitrateBps = 12_000_000
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): VideoQualityPreset {
+            val clean = raw?.trim()?.lowercase() ?: return HIGH
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean
+            } ?: HIGH
+        }
+    }
+}
+
+enum class CaptionPillStyle {
+    DARK_GLASS,
+    SOLID_DARK,
+    LIGHT_CREAM,
+    ACCENT_BORDER,
+    NONE
+}
+
+enum class CaptionStylePreset(
+    val storageKey: String,
+    val displayName: String,
+    val description: String,
+    val fontSizeScale: Float,
+    val textColorArgb: Int,
+    val highlightColorArgb: Int,
+    val dangerColorArgb: Int,
+    val strokeColorArgb: Int,
+    val pillStyle: CaptionPillStyle,
+    val pillFillArgb: Int,
+    val pillBorderArgb: Int
+) {
+    CLASSIC_DARK(
+        storageKey = "classic_dark",
+        displayName = "Classic Dark",
+        description = "Medium • White & Gold • Dark pill",
+        fontSizeScale = 1.0f,
+        textColorArgb = 0xFFFFFFFF.toInt(),
+        highlightColorArgb = 0xFFFFD60A.toInt(),
+        dangerColorArgb = 0xFFFF453A.toInt(),
+        strokeColorArgb = 0xFF0B0E14.toInt(),
+        pillStyle = CaptionPillStyle.DARK_GLASS,
+        pillFillArgb = 0xC8080B14.toInt(),
+        pillBorderArgb = 0x44FFFFFF.toInt()
+    ),
+    BOLD_CYAN(
+        storageKey = "bold_cyan",
+        displayName = "Bold Cyan",
+        description = "Large • White & Cyan • Deep pill",
+        fontSizeScale = 1.18f,
+        textColorArgb = 0xFFFFFFFF.toInt(),
+        highlightColorArgb = 0xFF22D3EE.toInt(),
+        dangerColorArgb = 0xFFFF4D6D.toInt(),
+        strokeColorArgb = 0xFF060912.toInt(),
+        pillStyle = CaptionPillStyle.SOLID_DARK,
+        pillFillArgb = 0xEB0B0F1C.toInt(),
+        pillBorderArgb = 0x8022D3EE.toInt()
+    ),
+    CLEAN_CORAL(
+        storageKey = "clean_coral",
+        displayName = "No Pill Outline",
+        description = "Large • White & Coral • No pill",
+        fontSizeScale = 1.14f,
+        textColorArgb = 0xFFFFFFFF.toInt(),
+        highlightColorArgb = 0xFFFF7854.toInt(),
+        dangerColorArgb = 0xFFFF3B30.toInt(),
+        strokeColorArgb = 0xFF07090F.toInt(),
+        pillStyle = CaptionPillStyle.NONE,
+        pillFillArgb = 0x00000000,
+        pillBorderArgb = 0x00000000
+    ),
+    PAPER_AMBER(
+        storageKey = "paper_amber",
+        displayName = "Warm Paper",
+        description = "Compact • Ink & Amber • Cream pill",
+        fontSizeScale = 0.94f,
+        textColorArgb = 0xFF111827.toInt(),
+        highlightColorArgb = 0xFFD97706.toInt(),
+        dangerColorArgb = 0xFFDC2626.toInt(),
+        strokeColorArgb = 0xFFFAF6EE.toInt(),
+        pillStyle = CaptionPillStyle.LIGHT_CREAM,
+        pillFillArgb = 0xEBFAF6EE.toInt(),
+        pillBorderArgb = 0x55111827.toInt()
+    ),
+    NEON_MINT(
+        storageKey = "neon_mint",
+        displayName = "Neon Mint",
+        description = "Medium+ • Crisp & Mint • Glow border",
+        fontSizeScale = 1.08f,
+        textColorArgb = 0xFFF8FAFC.toInt(),
+        highlightColorArgb = 0xFF34D399.toInt(),
+        dangerColorArgb = 0xFFFB7185.toInt(),
+        strokeColorArgb = 0xFF050811.toInt(),
+        pillStyle = CaptionPillStyle.ACCENT_BORDER,
+        pillFillArgb = 0xD90A121E.toInt(),
+        pillBorderArgb = 0x9934D399.toInt()
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): CaptionStylePreset {
+            val clean = raw?.trim()?.lowercase() ?: return CLASSIC_DARK
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean
+            } ?: CLASSIC_DARK
+        }
+    }
+}
+
+val DEFAULT_SECONDARY_SPEAKERS: List<String> = listOf("cat", "elder", "lola", "secondary")
+
 data class StudioSettings(
     val elevenLabsKeys: List<ElevenLabsKeyEntry> = emptyList(),
     val selectedVoiceId: String = "N2IVS1w4EtoT3dr4eOWO",
@@ -638,7 +827,15 @@ data class StudioSettings(
     val customBgmPath: String = "",
     val customBgmName: String = "",
     val pronunciationDictionary: List<PronunciationEntry> = emptyList(),
-    val narrationSpeed: Float = 1.0f
+    val narrationSpeed: Float = 1.0f,
+    val ttsProvider: TtsProviderType = TtsProviderType.ELEVEN_LABS,
+    val edgePrimaryVoice: String = "fil-PH-BlessicaNeural",
+    val edgeSecondaryVoice: String = "fil-PH-AngeloNeural",
+    val phonePrimaryVoice: String = "",
+    val phoneSecondaryVoice: String = "",
+    val secondarySpeakerNames: List<String> = DEFAULT_SECONDARY_SPEAKERS,
+    val videoQuality: VideoQualityPreset = VideoQualityPreset.HIGH,
+    val captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
 ) {
     val effectiveTtsBaseUrl: String
         get() = ttsBaseUrl.ifBlank { "https://api.elevenlabs.io" }.replace("\r", "").replace("\n", "").trim()
@@ -651,6 +848,18 @@ data class StudioSettings(
 
     val effectiveSecondaryVoiceId: String
         get() = secondaryVoiceId.replace("\r", "").replace("\n", "").trim()
+
+    val effectiveEdgePrimaryVoice: String
+        get() = edgePrimaryVoice.ifBlank { "fil-PH-BlessicaNeural" }.replace("\r", "").replace("\n", "").trim()
+
+    val effectiveEdgeSecondaryVoice: String
+        get() = edgeSecondaryVoice.ifBlank { "fil-PH-AngeloNeural" }.replace("\r", "").replace("\n", "").trim()
+
+    val effectivePhonePrimaryVoice: String
+        get() = phonePrimaryVoice.replace("\r", "").replace("\n", "").trim()
+
+    val effectivePhoneSecondaryVoice: String
+        get() = phoneSecondaryVoice.replace("\r", "").replace("\n", "").trim()
 }
 
 enum class PipelineStep(val label: String, val index: Int) {
@@ -663,6 +872,15 @@ enum class PipelineStep(val label: String, val index: Int) {
     COMPLETED("Done", 6),
     ERROR("Error", -1)
 }
+
+data class RenderCheckpointSummary(
+    val title: String,
+    val lastRenderedFrameIndex: Int,
+    val totalFrames: Int,
+    val pauseReason: String,
+    val providerName: String,
+    val savedAtMs: Long
+)
 
 data class GenerationProgress(
     val step: PipelineStep = PipelineStep.IDLE,
@@ -680,7 +898,10 @@ data class GenerationProgress(
     val queuedBatchCount: Int = 0,
     val currentBatchIndex: Int = 0,
     val totalBatchCount: Int = 0,
-    val completedBatchCount: Int = 0
+    val completedBatchCount: Int = 0,
+    val fallbackPrompt: TtsFallbackPrompt? = null,
+    val canResume: Boolean = false,
+    val warnings: List<String> = emptyList()
 )
 
 data class SavedVideoItem(

@@ -19,8 +19,10 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tanh
 import kotlin.random.Random
 
@@ -53,12 +55,74 @@ object AudioPcmStitcher {
 
     const val TARGET_SAMPLE_RATE = 44100
     const val TARGET_CHANNELS = 1
+    const val DEFAULT_SILENCE_RMS_THRESHOLD = 0.002
+    const val MIN_VALID_SCENE_AUDIO_MS = 80.0
     const val BGM_DUCKED_LEVEL = 0.10f
     const val BGM_PAUSE_LEVEL = 0.28f
     const val MIN_BREATHING_PAUSE_MS = 350.0
     const val MAX_BREATHING_PAUSE_MS = 850.0
     const val MAX_OUTRO_HOLD_MS = 1200.0
     const val SEAMLESS_LOOP_TAIL_MS = 350.0
+
+    data class SceneAudioValidationResult(
+        val isValid: Boolean,
+        val rmsNormalized: Double,
+        val durationMs: Double,
+        val errorMessage: String? = null
+    )
+
+    fun computePcm16RmsNormalized(pcm44100Mono: ByteArray): Double {
+        val sampleCount = pcm44100Mono.size / 2
+        if (sampleCount <= 0) return 0.0
+        val buf = ByteBuffer.wrap(pcm44100Mono).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        var sumSq = 0.0
+        for (i in 0 until sampleCount) {
+            val norm = buf.get(i).toDouble() / 32768.0
+            sumSq += norm * norm
+        }
+        return sqrt(sumSq / sampleCount.toDouble())
+    }
+
+    fun validateScenePcm(
+        pcm44100Mono: ByteArray,
+        sceneNumber: Int,
+        minRmsThreshold: Double = DEFAULT_SILENCE_RMS_THRESHOLD,
+        minDurationMs: Double = MIN_VALID_SCENE_AUDIO_MS
+    ): SceneAudioValidationResult {
+        if (pcm44100Mono.size < 2) {
+            return SceneAudioValidationResult(
+                isValid = false,
+                rmsNormalized = 0.0,
+                durationMs = 0.0,
+                errorMessage = "Walang laman (empty/0-byte) ang audio ng Scene $sceneNumber."
+            )
+        }
+        val durationMs = (pcm44100Mono.size / 2.0 / TARGET_SAMPLE_RATE.toDouble()) * 1000.0
+        if (durationMs < minDurationMs) {
+            return SceneAudioValidationResult(
+                isValid = false,
+                rmsNormalized = 0.0,
+                durationMs = durationMs,
+                errorMessage = "Sobrang ikli o zero-length ang audio ng Scene $sceneNumber (${durationMs.toInt()}ms)."
+            )
+        }
+        val rms = computePcm16RmsNormalized(pcm44100Mono)
+        if (rms < minRmsThreshold) {
+            val rmsFormatted = String.format(java.util.Locale.US, "%.5f", rms)
+            return SceneAudioValidationResult(
+                isValid = false,
+                rmsNormalized = rms,
+                durationMs = durationMs,
+                errorMessage = "Silent o mahinang-mahina ang audio ng Scene $sceneNumber (RMS=$rmsFormatted)."
+            )
+        }
+        return SceneAudioValidationResult(
+            isValid = true,
+            rmsNormalized = rms,
+            durationMs = durationMs,
+            errorMessage = null
+        )
+    }
 
     fun computeBreathingPauses(
         sceneCount: Int,
@@ -168,6 +232,7 @@ object AudioPcmStitcher {
             var sawInputEos = false
             var sawOutputEos = false
 
+            var stallCount = 0
             while (!sawOutputEos) {
                 if (!sawInputEos) {
                     val inIdx = codec.dequeueInputBuffer(10_000)
@@ -191,6 +256,7 @@ object AudioPcmStitcher {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
                 when {
                     outIdx >= 0 -> {
+                        stallCount = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
@@ -205,12 +271,19 @@ object AudioPcmStitcher {
                         }
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        stallCount = 0
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        stallCount++
+                        if (stallCount > 600) {
+                            throw IllegalStateException("Audio decoder timed out waiting for output frames.")
                         }
                     }
                 }
@@ -229,25 +302,41 @@ object AudioPcmStitcher {
         }
     }
 
-    private fun decodeWavBytesToPcm44100Mono(wavBytes: ByteArray): ByteArray {
+    fun decodeWavBytesToPcm44100Mono(wavBytes: ByteArray): ByteArray {
+        if (wavBytes.size <= 44) return ByteArray(0)
         val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
         val channels = buf.getShort(22).toInt().coerceAtLeast(1)
         val sampleRate = buf.getInt(24).coerceAtLeast(8000)
+        val bitsPerSample = buf.getShort(34).toInt().let { if (it <= 0) 16 else it }
         var offset = 12
         var dataOffset = 44
         var dataLen = (wavBytes.size - 44).coerceAtLeast(0)
         while (offset + 8 <= wavBytes.size) {
             val tag = String(wavBytes, offset, 4, Charsets.US_ASCII)
-            val chunkSize = buf.getInt(offset + 4)
+            val chunkSize = buf.getInt(offset + 4).coerceAtLeast(0)
             if (tag == "data") {
                 dataOffset = offset + 8
                 dataLen = chunkSize.coerceAtMost(wavBytes.size - dataOffset).coerceAtLeast(0)
                 break
             }
-            offset += 8 + chunkSize
+            val paddedSize = chunkSize + (chunkSize and 1)
+            val nextOffset = offset + 8 + paddedSize
+            if (nextOffset <= offset) break
+            offset = nextOffset
         }
-        val rawPcm = wavBytes.copyOfRange(dataOffset, dataOffset + dataLen)
-        return convertPcmTo44100Mono(rawPcm, sampleRate, channels)
+        val rawPcm = wavBytes.copyOfRange(dataOffset, (dataOffset + dataLen).coerceAtMost(wavBytes.size))
+        val pcm16 = if (bitsPerSample == 8) {
+            val out = ByteArray(rawPcm.size * 2)
+            val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            for (i in rawPcm.indices) {
+                val unsigned = rawPcm[i].toInt() and 0xFF
+                outBuf.put(i, ((unsigned - 128) shl 8).toShort())
+            }
+            out
+        } else {
+            rawPcm
+        }
+        return convertPcmTo44100Mono(pcm16, sampleRate, channels)
     }
 
     fun convertPcmTo44100Mono(
@@ -255,7 +344,7 @@ object AudioPcmStitcher {
         srcSampleRate: Int,
         srcChannels: Int
     ): ByteArray {
-        if (pcmBytes.isEmpty()) return ByteArray(0)
+        if (pcmBytes.size < 2 || srcSampleRate <= 0) return ByteArray(0)
         val totalShorts = pcmBytes.size / 2
         val inBuf = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val srcSamples = ShortArray(totalShorts)
@@ -263,6 +352,7 @@ object AudioPcmStitcher {
 
         val ch = srcChannels.coerceAtLeast(1)
         val monoFrames = totalShorts / ch
+        if (monoFrames <= 0) return ByteArray(0)
         val mono = ShortArray(monoFrames)
         if (ch == 1) {
             System.arraycopy(srcSamples, 0, mono, 0, monoFrames)
@@ -283,7 +373,9 @@ object AudioPcmStitcher {
         }
 
         val ratio = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
-        val dstCount = ((mono.size / ratio).toInt()).coerceAtLeast(1)
+        val dstCount = round((mono.size.toDouble() * TARGET_SAMPLE_RATE.toDouble()) / srcSampleRate.toDouble())
+            .toInt()
+            .coerceAtLeast(1)
         val resampled = ShortArray(dstCount)
         for (i in 0 until dstCount) {
             val srcPos = i * ratio
@@ -291,7 +383,7 @@ object AudioPcmStitcher {
             val idx1 = (idx0 + 1).coerceIn(0, mono.size - 1)
             val frac = srcPos - idx0
             val sample = mono[idx0] * (1.0 - frac) + mono[idx1] * frac
-            resampled[i] = sample.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            resampled[i] = sample.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
 
         val out = ByteArray(resampled.size * 2)

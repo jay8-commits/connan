@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.opengl.EGL14
@@ -19,9 +21,13 @@ import android.view.Surface
 import com.example.data.VideoGalleryRepository
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
+import com.example.model.CaptionStylePreset
 import com.example.model.ProductionMode
 import com.example.model.TimelineScene
+import com.example.service.CheckpointSegment
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -48,6 +54,7 @@ class DeterministicVideoExporter(
         const val VIDEO_FPS = 30
         const val VIDEO_BITRATE = 12_000_000
         const val FRAME_DURATION_NS = 33_333_333L
+        const val FRAME_DURATION_US = 33_333L
         const val AUDIO_SAMPLE_RATE = 44100
         const val AUDIO_CHANNELS = 1
         const val AUDIO_BITRATE = 128_000
@@ -116,44 +123,538 @@ class DeterministicVideoExporter(
         overlayCaptionsOnCustomFrames: Boolean = false,
         videoBitrate: Int = VIDEO_BITRATE,
         videoWidth: Int = VIDEO_WIDTH,
-        videoHeight: Int = VIDEO_HEIGHT
+        videoHeight: Int = VIDEO_HEIGHT,
+        startFrameIndex: Int = 0,
+        existingSegments: List<CheckpointSegment> = emptyList(),
+        checkpointDir: File? = null,
+        onSegmentCommitted: (suspend (CheckpointSegment, lastFrameIdx: Int, width: Int, height: Int, bitrate: Int) -> Unit)? = null,
+        onWarning: ((String) -> Unit)? = null,
+        sceneStartMs: List<Double> = emptyList(),
+        sceneEndMs: List<Double> = emptyList(),
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
     ): ExportResult = withContext(Dispatchers.Default) {
         val totalFrames = ceil((totalDurationMs / 1000.0) * VIDEO_FPS).toInt().coerceAtLeast(30)
-        val tempMp4File = File(tempCacheDir, "render_${UUID.randomUUID()}.mp4")
+        val segmentStorageDir = checkpointDir ?: tempCacheDir
+        if (!segmentStorageDir.exists()) segmentStorageDir.mkdirs()
+
+        val finalTempMp4File = File(tempCacheDir, "render_${UUID.randomUUID()}.mp4")
         val targetCoverFrame = ((minOf(captureCoverAtMs, totalDurationMs * 0.5) / 1000.0) * VIDEO_FPS)
             .toInt()
             .coerceIn(0, totalFrames - 1)
 
-        var videoEncoder: MediaCodec? = null
-        var audioEncoder: MediaCodec? = null
-        var mediaMuxer: MediaMuxer? = null
-        var inputSurface: Surface? = null
-        var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-        var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-        var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-        var frameBitmap: Bitmap? = null
+        val codecCeiling = RenderHealthUtils.queryAvcCodecCeiling(videoWidth, videoHeight)
+        val attemptPlan = RenderHealthUtils.buildVideoEncoderAttemptPlan(
+            requestedWidth = videoWidth,
+            requestedHeight = videoHeight,
+            requestedBitrate = videoBitrate,
+            codecMaxWidth = codecCeiling.maxWidth,
+            codecMaxHeight = codecCeiling.maxHeight,
+            codecMaxBitrate = codecCeiling.maxBitrateBps,
+            requestedSizeSupported = codecCeiling.supportsRequested1080p
+        )
+
         var capturedCoverBitmap: Bitmap? = null
-        var glProgram = 0
-        var glTextureId = 0
+        val fallbackBackdropCache = mutableMapOf<Int, Bitmap>()
+        val completedSegments = mutableListOf<CheckpointSegment>()
+        var currentStartFrame = startFrameIndex.coerceIn(0, totalFrames)
+        if (currentStartFrame > 0 && existingSegments.isNotEmpty()) {
+            completedSegments.addAll(existingSegments)
+        } else {
+            currentStartFrame = 0
+        }
 
         try {
-            // 1. Configure Video Encoder (video/avc, dynamic 1080x1920 or 1920x1080, 30fps, 12Mbps)
-            val videoFormat = MediaFormat.createVideoFormat(
-                MediaFormat.MIMETYPE_VIDEO_AVC,
-                videoWidth,
-                videoHeight
-            ).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, videoBitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            videoEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            inputSurface = videoEncoder.createInputSurface()
-            videoEncoder.start()
+            var encodedSuccess = false
+            var lastCodecError: Exception? = null
 
-            // 2. Configure Audio Encoder (audio/mp4a-latm, 44100Hz, mono, 128kbps)
+            for ((attemptIdx, profile) in attemptPlan.withIndex()) {
+                coroutineContext.ensureActive()
+                if (profile.isFallback && !profile.reason.isNullOrBlank()) {
+                    onWarning?.invoke(profile.reason)
+                }
+
+                // If encoder profile fell back to a different resolution during resume, restart frames at compatible resolution
+                if (currentStartFrame > 0 && (profile.width != videoWidth || profile.height != videoHeight)) {
+                    completedSegments.forEach { seg ->
+                        runCatching { File(segmentStorageDir, seg.fileName).delete() }
+                    }
+                    completedSegments.clear()
+                    currentStartFrame = 0
+                }
+
+                try {
+                    val cover = renderVideoSegmentsWithProfile(
+                        scenes = scenes,
+                        totalFrames = totalFrames,
+                        startFrameIndex = currentStartFrame,
+                        targetCoverFrame = targetCoverFrame,
+                        existingCover = capturedCoverBitmap,
+                        style = style,
+                        productionMode = productionMode,
+                        customSprites = customSprites,
+                        externalClipFrameSource = externalClipFrameSource,
+                        frameBitmapProvider = frameBitmapProvider,
+                        fallbackBackdropCache = fallbackBackdropCache,
+                        overlayCaptionsOnCustomFrames = overlayCaptionsOnCustomFrames,
+                        encodeWidth = profile.width,
+                        encodeHeight = profile.height,
+                        encodeBitrate = profile.bitrateBps,
+                        sourceCanvasWidth = videoWidth,
+                        sourceCanvasHeight = videoHeight,
+                        segmentStorageDir = segmentStorageDir,
+                        completedSegmentsOut = completedSegments,
+                        onRenderProgress = onRenderProgress,
+                        onSegmentCommitted = onSegmentCommitted,
+                        onWarning = onWarning,
+                        sceneStartMs = sceneStartMs,
+                        sceneEndMs = sceneEndMs,
+                        captionStyle = captionStyle
+                    )
+                    if (cover != null) {
+                        capturedCoverBitmap = cover
+                    }
+                    encodedSuccess = true
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (wvErr: WebViewRenderProcessGoneException) {
+                    throw wvErr
+                } catch (wvJsErr: WebViewJsException) {
+                    throw wvJsErr
+                } catch (wvTimeoutErr: WebViewFrameTimeoutException) {
+                    throw wvTimeoutErr
+                } catch (codecErr: Exception) {
+                    lastCodecError = codecErr
+                    val isCodecOrEncoderIssue = codecErr is MediaCodec.CodecException ||
+                        codecErr is IllegalStateException ||
+                        codecErr is IllegalArgumentException ||
+                        codecErr is RuntimeException
+                    if (!isCodecOrEncoderIssue || attemptIdx >= attemptPlan.lastIndex) {
+                        throw IllegalStateException(
+                            "Nag-error ang H.264 encoder (${profile.width}x${profile.height} @ ${profile.bitrateBps / 1_000_000} Mbps): ${codecErr.message ?: codecErr.javaClass.simpleName}",
+                            codecErr
+                        )
+                    }
+                    val nextProfile = attemptPlan[attemptIdx + 1]
+                    onWarning?.invoke(
+                        nextProfile.reason
+                            ?: "Nag-error ang ${profile.width}x${profile.height} encoder; sinusubukan ang ${nextProfile.width}x${nextProfile.height}."
+                    )
+                    // Restart cleanly at next profile if failed mid-attempt
+                    completedSegments.forEach { seg ->
+                        runCatching { File(segmentStorageDir, seg.fileName).delete() }
+                    }
+                    completedSegments.clear()
+                    currentStartFrame = 0
+                }
+            }
+
+            if (!encodedSuccess || completedSegments.isEmpty()) {
+                throw lastCodecError ?: IllegalStateException("Walang nabuong video segment mula sa encoder.")
+            }
+
+            coroutineContext.ensureActive()
+            onMuxProgress("Finalizing H.264 + AAC MP4 muxing...")
+
+            muxVideoSegmentsAndAudio(
+                segments = completedSegments,
+                segmentDir = segmentStorageDir,
+                unifiedPcm44100Mono = unifiedPcm44100Mono,
+                outputMp4File = finalTempMp4File
+            )
+
+            coroutineContext.ensureActive()
+            onMuxProgress("Verifying exported MP4 file...")
+            verifyMuxedMp4(finalTempMp4File, totalDurationMs.toLong())
+
+            coroutineContext.ensureActive()
+            onMuxProgress("Saving MP4 to Gallery (MediaStore)...")
+            val savedUri = try {
+                galleryRepository.saveMp4ToMediaStore(
+                    tempMp4File = finalTempMp4File,
+                    displayName = displayName,
+                    durationMs = totalDurationMs.toLong()
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (msErr: Exception) {
+                throw IllegalStateException(
+                    "Hindi ma-save ang MP4 sa Gallery/MediaStore: ${msErr.message ?: msErr.javaClass.simpleName}",
+                    msErr
+                )
+            }
+
+            val savedCoverFile = capturedCoverBitmap?.let { bmp ->
+                runCatching { galleryRepository.saveCoverThumbnail(bmp, displayName) }.getOrNull()
+            }
+            ExportResult(
+                mediaStoreUri = savedUri,
+                displayName = displayName,
+                durationMs = totalDurationMs.toLong(),
+                coverFilePath = savedCoverFile?.absolutePath
+            )
+        } finally {
+            runCatching { capturedCoverBitmap?.recycle() }
+            fallbackBackdropCache.values.forEach { bmp ->
+                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+            }
+            fallbackBackdropCache.clear()
+            runCatching { if (finalTempMp4File.exists()) finalTempMp4File.delete() }
+            if (checkpointDir == null) {
+                runCatching { cleanupTemporaryCacheBuffers(tempCacheDir) }
+            }
+        }
+    }
+
+    private suspend fun renderVideoSegmentsWithProfile(
+        scenes: List<TimelineScene>,
+        totalFrames: Int,
+        startFrameIndex: Int,
+        targetCoverFrame: Int,
+        existingCover: Bitmap?,
+        style: AnimationStyle,
+        productionMode: ProductionMode,
+        customSprites: Map<ActorRole, Bitmap>,
+        externalClipFrameSource: ExternalClipFrameSource?,
+        frameBitmapProvider: (suspend (frameIndex: Int, currentMs: Double, targetBitmap: Bitmap) -> Boolean)?,
+        fallbackBackdropCache: MutableMap<Int, Bitmap>,
+        overlayCaptionsOnCustomFrames: Boolean,
+        encodeWidth: Int,
+        encodeHeight: Int,
+        encodeBitrate: Int,
+        sourceCanvasWidth: Int,
+        sourceCanvasHeight: Int,
+        segmentStorageDir: File,
+        completedSegmentsOut: MutableList<CheckpointSegment>,
+        onRenderProgress: (Float, String) -> Unit,
+        onSegmentCommitted: (suspend (CheckpointSegment, lastFrameIdx: Int, width: Int, height: Int, bitrate: Int) -> Unit)?,
+        onWarning: ((String) -> Unit)?,
+        sceneStartMs: List<Double>,
+        sceneEndMs: List<Double>,
+        captionStyle: CaptionStylePreset
+    ): Bitmap? {
+        var coverBitmap = existingCover
+        val anomalyTracker = FrameAnomalyTracker(
+            sampleStepFrames = 3,
+            fps = VIDEO_FPS,
+            warningStreakSeconds = 3.0
+        )
+
+        val frameBitmap = Bitmap.createBitmap(sourceCanvasWidth, sourceCanvasHeight, Bitmap.Config.ARGB_8888)
+        val frameCanvas = Canvas(frameBitmap)
+
+        try {
+            var segStartFrame = startFrameIndex
+            while (segStartFrame < totalFrames) {
+                coroutineContext.ensureActive()
+                val segEndTarget = minOf(totalFrames - 1, segStartFrame + RenderHealthUtils.SEGMENT_FRAME_COUNT - 1)
+                val segFileName = "seg_${String.format(java.util.Locale.US, "%05d", segStartFrame)}_${encodeWidth}x${encodeHeight}.mp4"
+                val segFile = File(segmentStorageDir, segFileName)
+                if (segFile.exists()) segFile.delete()
+
+                var videoEncoder: MediaCodec? = null
+                var segMuxer: MediaMuxer? = null
+                var inputSurface: Surface? = null
+                var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+                var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+                var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+                var glProgram = 0
+                var glTextureId = 0
+                var lastSuccessFrameInSeg = segStartFrame - 1
+                var segmentFinalizedCleanly = false
+
+                try {
+                    val videoFormat = MediaFormat.createVideoFormat(
+                        MediaFormat.MIMETYPE_VIDEO_AVC,
+                        encodeWidth,
+                        encodeHeight
+                    ).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                        setInteger(MediaFormat.KEY_BIT_RATE, encodeBitrate)
+                        setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FPS)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    }
+                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    videoEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    inputSurface = videoEncoder.createInputSurface()
+                    videoEncoder.start()
+
+                    segMuxer = MediaMuxer(segFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    var videoTrackIndex = -1
+                    var muxerStarted = false
+                    val pendingVideo = mutableListOf<PendingPacket>()
+                    val videoBufferInfo = MediaCodec.BufferInfo()
+
+                    fun drainSegVideo(endOfStream: Boolean) {
+                        val enc = videoEncoder ?: return
+                        val mux = segMuxer ?: return
+                        var stallLoops = 0
+                        while (true) {
+                            val outIdx = enc.dequeueOutputBuffer(
+                                videoBufferInfo,
+                                if (endOfStream) 10_000 else 0
+                            )
+                            when {
+                                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                                    if (!endOfStream) break
+                                    stallLoops++
+                                    if (stallLoops > 250) break
+                                }
+                                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                    stallLoops = 0
+                                    if (videoTrackIndex == -1) {
+                                        videoTrackIndex = mux.addTrack(enc.outputFormat)
+                                        mux.start()
+                                        muxerStarted = true
+                                        for (pkt in pendingVideo) {
+                                            mux.writeSampleData(videoTrackIndex, ByteBuffer.wrap(pkt.data), pkt.info)
+                                        }
+                                        pendingVideo.clear()
+                                    }
+                                }
+                                outIdx >= 0 -> {
+                                    stallLoops = 0
+                                    val outBuf = enc.getOutputBuffer(outIdx)
+                                    if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                                        videoBufferInfo.size > 0 && outBuf != null
+                                    ) {
+                                        outBuf.position(videoBufferInfo.offset)
+                                        outBuf.limit(videoBufferInfo.offset + videoBufferInfo.size)
+                                        if (muxerStarted) {
+                                            mux.writeSampleData(videoTrackIndex, outBuf, videoBufferInfo)
+                                        } else {
+                                            val copy = ByteArray(videoBufferInfo.size)
+                                            outBuf.get(copy)
+                                            val infoCopy = MediaCodec.BufferInfo().apply {
+                                                set(0, copy.size, videoBufferInfo.presentationTimeUs, videoBufferInfo.flags)
+                                            }
+                                            pendingVideo.add(PendingPacket(copy, infoCopy))
+                                        }
+                                    }
+                                    enc.releaseOutputBuffer(outIdx, false)
+                                    if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val eglSetup = setupEgl14(inputSurface)
+                    eglDisplay = eglSetup.display
+                    eglContext = eglSetup.context
+                    eglSurface = eglSetup.surface
+
+                    val glSetup = setupGlQuad()
+                    glProgram = glSetup.program
+                    glTextureId = glSetup.textureId
+
+                    try {
+                        for (frameIndex in segStartFrame..segEndTarget) {
+                            coroutineContext.ensureActive()
+
+                            val currentMs = frameIndex * (1000.0 / VIDEO_FPS.toDouble())
+                            frameBitmap.eraseColor(android.graphics.Color.BLACK)
+                            val renderedCustom = frameBitmapProvider?.invoke(frameIndex, currentMs, frameBitmap) == true
+                            if (!renderedCustom) {
+                                SceneCompositor.drawFrame(
+                                    canvas = frameCanvas,
+                                    width = sourceCanvasWidth.toFloat(),
+                                    height = sourceCanvasHeight.toFloat(),
+                                    scenes = scenes,
+                                    style = style,
+                                    currentMs = currentMs,
+                                    fallbackBackdropCache = fallbackBackdropCache,
+                                    productionMode = productionMode,
+                                    customSprites = customSprites,
+                                    externalClipFrameProvider = externalClipFrameSource?.let { source ->
+                                        { sceneIdx, localMs -> source.getFrameBitmap(sceneIdx, localMs) }
+                                    },
+                                    captionStyle = captionStyle
+                                )
+                            } else if (overlayCaptionsOnCustomFrames && scenes.isNotEmpty()) {
+                                val activeScene = scenes.lastOrNull { currentMs >= it.startMs } ?: scenes.first()
+                                WorldFxAndCaptionRenderer.drawKaraokeCaptions(
+                                    canvas = frameCanvas,
+                                    w = sourceCanvasWidth.toFloat(),
+                                    h = sourceCanvasHeight.toFloat(),
+                                    style = style,
+                                    wordTimings = activeScene.wordTimings,
+                                    fallbackNarration = activeScene.scene.tagalogNarration,
+                                    currentMs = currentMs,
+                                    captionStyle = captionStyle
+                                )
+                            }
+
+                            if (frameIndex % 3 == 0) {
+                                val sceneNum = RenderHealthUtils.findSceneNumberForTimeMs(
+                                    currentMs = currentMs,
+                                    sceneStartMs = sceneStartMs,
+                                    sceneEndMs = sceneEndMs
+                                )
+                                val warning = anomalyTracker.inspectSampledPixels(
+                                    sampledArgb = RenderHealthUtils.sampleBitmapPixels(frameBitmap),
+                                    frameIndex = frameIndex,
+                                    timeSec = currentMs / 1000.0,
+                                    sceneNumber = sceneNum
+                                )
+                                if (warning != null) {
+                                    onWarning?.invoke(warning.message)
+                                }
+                            }
+
+                            if (frameIndex == targetCoverFrame && coverBitmap == null) {
+                                coverBitmap = frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            }
+
+                            GLES20.glViewport(0, 0, encodeWidth, encodeHeight)
+                            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                            GLES20.glUseProgram(glProgram)
+                            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextureId)
+                            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, frameBitmap, 0)
+                            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                            val localFrameOffset = frameIndex - segStartFrame
+                            val ptsNs = localFrameOffset * FRAME_DURATION_NS
+                            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
+                            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+
+                            drainSegVideo(endOfStream = false)
+                            lastSuccessFrameInSeg = frameIndex
+
+                            if (frameIndex % 15 == 0 || frameIndex == totalFrames - 1) {
+                                val pct = (frameIndex + 1).toFloat() / totalFrames.toFloat()
+                                onRenderProgress(
+                                    pct,
+                                    "Rendering frame ${frameIndex + 1}/$totalFrames (${encodeWidth}x${encodeHeight} @ 30fps)"
+                                )
+                            }
+                        }
+
+                        // Segment finished normally
+                        videoEncoder.signalEndOfInputStream()
+                        drainSegVideo(endOfStream = true)
+                        if (muxerStarted) {
+                            segMuxer.stop()
+                            segmentFinalizedCleanly = true
+                        } else {
+                            throw IllegalStateException("MediaMuxer failed to receive H.264 output format.")
+                        }
+                    } catch (interrupt: Exception) {
+                        // On graceful interruption (onRenderProcessGone or coroutine timeout), salvage rendered frames in this segment for Resume
+                        val shouldFlushPartial = interrupt is WebViewRenderProcessGoneException ||
+                            interrupt is CancellationException
+                        if (shouldFlushPartial && lastSuccessFrameInSeg >= segStartFrame) {
+                            withContext(NonCancellable) {
+                                runCatching {
+                                    videoEncoder.signalEndOfInputStream()
+                                    drainSegVideo(endOfStream = true)
+                                    if (muxerStarted) {
+                                        segMuxer.stop()
+                                        segmentFinalizedCleanly = true
+                                        val seg = CheckpointSegment(
+                                            fileName = segFileName,
+                                            startFrame = segStartFrame,
+                                            endFrame = lastSuccessFrameInSeg
+                                        )
+                                        completedSegmentsOut.add(seg)
+                                        onSegmentCommitted?.invoke(
+                                            seg,
+                                            lastSuccessFrameInSeg,
+                                            encodeWidth,
+                                            encodeHeight,
+                                            encodeBitrate
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        throw interrupt
+                    }
+
+                    if (segmentFinalizedCleanly) {
+                        val seg = CheckpointSegment(
+                            fileName = segFileName,
+                            startFrame = segStartFrame,
+                            endFrame = lastSuccessFrameInSeg
+                        )
+                        completedSegmentsOut.add(seg)
+                        onSegmentCommitted?.invoke(
+                            seg,
+                            lastSuccessFrameInSeg,
+                            encodeWidth,
+                            encodeHeight,
+                            encodeBitrate
+                        )
+                    }
+                    segStartFrame = lastSuccessFrameInSeg + 1
+                } finally {
+                    if (!segmentFinalizedCleanly) {
+                        runCatching { if (segFile.exists()) segFile.delete() }
+                    }
+                    if (glTextureId != 0) {
+                        runCatching { GLES20.glDeleteTextures(1, intArrayOf(glTextureId), 0) }
+                    }
+                    if (glProgram != 0) {
+                        runCatching { GLES20.glDeleteProgram(glProgram) }
+                    }
+                    if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
+                        runCatching {
+                            EGL14.eglMakeCurrent(
+                                eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                            )
+                        }
+                        if (eglSurface !== EGL14.EGL_NO_SURFACE) {
+                            runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
+                        }
+                        if (eglContext !== EGL14.EGL_NO_CONTEXT) {
+                            runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
+                        }
+                        runCatching { EGL14.eglTerminate(eglDisplay) }
+                    }
+                    runCatching { inputSurface?.release() }
+                    runCatching { videoEncoder?.stop() }
+                    runCatching { videoEncoder?.release() }
+                    runCatching { segMuxer?.release() }
+                }
+            }
+            return coverBitmap
+        } finally {
+            runCatching { frameBitmap.recycle() }
+        }
+    }
+
+    private suspend fun muxVideoSegmentsAndAudio(
+        segments: List<CheckpointSegment>,
+        segmentDir: File,
+        unifiedPcm44100Mono: ByteArray,
+        outputMp4File: File
+    ) {
+        val firstSegFile = File(segmentDir, segments.first().fileName)
+        var probeExtractor: MediaExtractor? = null
+        var audioEncoder: MediaCodec? = null
+        var finalMuxer: MediaMuxer? = null
+
+        try {
+            probeExtractor = MediaExtractor().apply {
+                setDataSource(firstSegFile.absolutePath)
+            }
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until probeExtractor.trackCount) {
+                val fmt = probeExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoFormat = fmt
+                    break
+                }
+            }
+            probeExtractor.release()
+            probeExtractor = null
+
+            val safeVideoFormat = videoFormat
+                ?: throw IllegalStateException("Walang video track sa segment ${firstSegFile.name}.")
+
             val audioFormat = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC,
                 AUDIO_SAMPLE_RATE,
@@ -167,30 +668,12 @@ class DeterministicVideoExporter(
             audioEncoder.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             audioEncoder.start()
 
-            // 3. Setup MediaMuxer (do NOT start until BOTH encoders emit INFO_OUTPUT_FORMAT_CHANGED)
-            mediaMuxer = MediaMuxer(tempMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            var videoTrackIndex = -1
+            finalMuxer = MediaMuxer(outputMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val videoTrackIndex = finalMuxer.addTrack(safeVideoFormat)
             var audioTrackIndex = -1
             var muxerStarted = false
-            val pendingVideo = mutableListOf<PendingPacket>()
             val pendingAudio = mutableListOf<PendingPacket>()
 
-            fun maybeStartMuxer() {
-                if (!muxerStarted && videoTrackIndex != -1 && audioTrackIndex != -1) {
-                    mediaMuxer.start()
-                    muxerStarted = true
-                    for (pkt in pendingVideo) {
-                        mediaMuxer.writeSampleData(videoTrackIndex, ByteBuffer.wrap(pkt.data), pkt.info)
-                    }
-                    pendingVideo.clear()
-                    for (pkt in pendingAudio) {
-                        mediaMuxer.writeSampleData(audioTrackIndex, ByteBuffer.wrap(pkt.data), pkt.info)
-                    }
-                    pendingAudio.clear()
-                }
-            }
-
-            // 4. Prime Audio Encoder until it emits INFO_OUTPUT_FORMAT_CHANGED
             var pcmOffset = 0
             var audioSamplesFed = 0L
             var audioInputDone = false
@@ -200,7 +683,7 @@ class DeterministicVideoExporter(
             fun feedAudioStep(allowEos: Boolean) {
                 if (audioInputDone) return
                 if (!allowEos && pcmOffset >= unifiedPcm44100Mono.size) return
-                val inIdx = audioEncoder.dequeueInputBuffer(2_000)
+                val inIdx = audioEncoder.dequeueInputBuffer(5_000)
                 if (inIdx >= 0) {
                     val inBuf = audioEncoder.getInputBuffer(inIdx)!!
                     inBuf.clear()
@@ -227,8 +710,15 @@ class DeterministicVideoExporter(
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            audioTrackIndex = mediaMuxer.addTrack(audioEncoder.outputFormat)
-                            maybeStartMuxer()
+                            if (audioTrackIndex == -1) {
+                                audioTrackIndex = finalMuxer.addTrack(audioEncoder.outputFormat)
+                                finalMuxer.start()
+                                muxerStarted = true
+                                for (pkt in pendingAudio) {
+                                    finalMuxer.writeSampleData(audioTrackIndex, ByteBuffer.wrap(pkt.data), pkt.info)
+                                }
+                                pendingAudio.clear()
+                            }
                         }
                         outIdx >= 0 -> {
                             val outBuf = audioEncoder.getOutputBuffer(outIdx)
@@ -238,7 +728,7 @@ class DeterministicVideoExporter(
                                 outBuf.position(audioBufferInfo.offset)
                                 outBuf.limit(audioBufferInfo.offset + audioBufferInfo.size)
                                 if (muxerStarted) {
-                                    mediaMuxer.writeSampleData(audioTrackIndex, outBuf, audioBufferInfo)
+                                    finalMuxer.writeSampleData(audioTrackIndex, outBuf, audioBufferInfo)
                                 } else {
                                     val copy = ByteArray(audioBufferInfo.size)
                                     outBuf.get(copy)
@@ -257,9 +747,10 @@ class DeterministicVideoExporter(
                 }
             }
 
-            // Prime AAC format before EGL loop
+            // Prime AAC format before streaming video samples
             var primeTries = 0
-            while (audioTrackIndex == -1 && primeTries < 40) {
+            while (audioTrackIndex == -1 && primeTries < 60) {
+                coroutineContext.ensureActive()
                 if (pcmOffset < unifiedPcm44100Mono.size) {
                     feedAudioStep(allowEos = false)
                 } else {
@@ -268,193 +759,107 @@ class DeterministicVideoExporter(
                 drainAudioStep(5_000)
                 primeTries++
             }
+            if (!muxerStarted) {
+                throw IllegalStateException("Hindi nakapaglabas ng AAC audio format ang MediaCodec.")
+            }
 
-            // 5. Initialize EGL14 Context & OpenGL ES 2.0 Textured Quad
-            val eglSetup = setupEgl14(inputSurface)
-            eglDisplay = eglSetup.display
-            eglContext = eglSetup.context
-            eglSurface = eglSetup.surface
+            // Stream all encoded H.264 video segments into the final MP4 with exact monotonic PTS
+            val sampleBufSize = 2 * 1024 * 1024
+            val sampleBuf = ByteBuffer.allocateDirect(sampleBufSize)
+            val muxInfo = MediaCodec.BufferInfo()
+            var lastWrittenVideoPtsUs = -1L
 
-            val glSetup = setupGlQuad()
-            glProgram = glSetup.program
-            glTextureId = glSetup.textureId
-
-            frameBitmap = Bitmap.createBitmap(videoWidth, videoHeight, Bitmap.Config.ARGB_8888)
-            val frameCanvas = Canvas(frameBitmap)
-            val fallbackBackdropCache = mutableMapOf<Int, Bitmap>()
-            val videoBufferInfo = MediaCodec.BufferInfo()
-
-            fun drainVideoStep(endOfStream: Boolean) {
-                while (true) {
-                    val outIdx = videoEncoder.dequeueOutputBuffer(
-                        videoBufferInfo,
-                        if (endOfStream) 10_000 else 0
-                    )
-                    when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            if (!endOfStream) break
-                        }
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            videoTrackIndex = mediaMuxer.addTrack(videoEncoder.outputFormat)
-                            maybeStartMuxer()
-                        }
-                        outIdx >= 0 -> {
-                            val outBuf = videoEncoder.getOutputBuffer(outIdx)
-                            if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
-                                videoBufferInfo.size > 0 && outBuf != null
-                            ) {
-                                outBuf.position(videoBufferInfo.offset)
-                                outBuf.limit(videoBufferInfo.offset + videoBufferInfo.size)
-                                if (muxerStarted) {
-                                    mediaMuxer.writeSampleData(videoTrackIndex, outBuf, videoBufferInfo)
-                                } else {
-                                    val copy = ByteArray(videoBufferInfo.size)
-                                    outBuf.get(copy)
-                                    val infoCopy = MediaCodec.BufferInfo().apply {
-                                        set(0, copy.size, videoBufferInfo.presentationTimeUs, videoBufferInfo.flags)
-                                    }
-                                    pendingVideo.add(PendingPacket(copy, infoCopy))
-                                }
-                            }
-                            videoEncoder.releaseOutputBuffer(outIdx, false)
-                            if ((videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                break
-                            }
+            for (seg in segments) {
+                coroutineContext.ensureActive()
+                val segFile = File(segmentDir, seg.fileName)
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(segFile.absolutePath)
+                    var segTrack = -1
+                    for (t in 0 until extractor.trackCount) {
+                        val mime = extractor.getTrackFormat(t).getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (mime.startsWith("video/")) {
+                            segTrack = t
+                            break
                         }
                     }
-                }
-            }
+                    if (segTrack < 0) continue
+                    extractor.selectTrack(segTrack)
 
-            // 6. Deterministic Frame-by-Frame EGL14 Render Loop
-            for (frameIndex in 0 until totalFrames) {
-                coroutineContext.ensureActive()
-
-                val currentMs = frameIndex * (1000.0 / VIDEO_FPS.toDouble())
-                frameBitmap.eraseColor(android.graphics.Color.BLACK)
-                val renderedCustom = frameBitmapProvider?.invoke(frameIndex, currentMs, frameBitmap) == true
-                if (!renderedCustom) {
-                    SceneCompositor.drawFrame(
-                        canvas = frameCanvas,
-                        width = videoWidth.toFloat(),
-                        height = videoHeight.toFloat(),
-                        scenes = scenes,
-                        style = style,
-                        currentMs = currentMs,
-                        fallbackBackdropCache = fallbackBackdropCache,
-                        productionMode = productionMode,
-                        customSprites = customSprites,
-                        externalClipFrameProvider = externalClipFrameSource?.let { source ->
-                            { sceneIdx, localMs -> source.getFrameBitmap(sceneIdx, localMs) }
+                    val basePtsUs = seg.startFrame.toLong() * FRAME_DURATION_US
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        sampleBuf.clear()
+                        val sampleSize = extractor.readSampleData(sampleBuf, 0)
+                        if (sampleSize < 0) break
+                        val rawSamplePtsUs = extractor.sampleTime.coerceAtLeast(0L)
+                        var globalPtsUs = basePtsUs + rawSamplePtsUs
+                        if (globalPtsUs <= lastWrittenVideoPtsUs) {
+                            globalPtsUs = lastWrittenVideoPtsUs + FRAME_DURATION_US
                         }
-                    )
-                } else if (overlayCaptionsOnCustomFrames && scenes.isNotEmpty()) {
-                    val activeScene = scenes.lastOrNull { currentMs >= it.startMs } ?: scenes.first()
-                    WorldFxAndCaptionRenderer.drawKaraokeCaptions(
-                        canvas = frameCanvas,
-                        w = videoWidth.toFloat(),
-                        h = videoHeight.toFloat(),
-                        style = style,
-                        wordTimings = activeScene.wordTimings,
-                        fallbackNarration = activeScene.scene.tagalogNarration,
-                        currentMs = currentMs
-                    )
-                }
-                if (frameIndex == targetCoverFrame && capturedCoverBitmap == null) {
-                    capturedCoverBitmap = frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                }
-
-                GLES20.glViewport(0, 0, videoWidth, videoHeight)
-                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-                GLES20.glUseProgram(glProgram)
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glTextureId)
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, frameBitmap, 0)
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-                // Exact deterministic timestamp
-                val ptsNs = frameIndex * FRAME_DURATION_NS
-                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-
-                drainVideoStep(endOfStream = false)
-
-                // Interleave audio feeding once muxer is running
-                if (muxerStarted && !audioInputDone && pcmOffset < unifiedPcm44100Mono.size) {
-                    feedAudioStep(allowEos = false)
-                    drainAudioStep(0)
-                }
-
-                if (frameIndex % 15 == 0 || frameIndex == totalFrames - 1) {
-                    val pct = (frameIndex + 1).toFloat() / totalFrames.toFloat()
-                    onRenderProgress(pct, "Rendering frame ${frameIndex + 1}/$totalFrames (${videoWidth}x${videoHeight} @ 30fps)")
+                        lastWrittenVideoPtsUs = globalPtsUs
+                        val sampleFlags = extractor.sampleFlags
+                        val codecFlags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                            MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        } else {
+                            0
+                        }
+                        muxInfo.set(0, sampleSize, globalPtsUs, codecFlags)
+                        finalMuxer.writeSampleData(videoTrackIndex, sampleBuf, muxInfo)
+                        extractor.advance()
+                    }
+                } finally {
+                    runCatching { extractor.release() }
                 }
             }
 
-            // Finish video stream
-            onMuxProgress("Finalizing H.264 + AAC MP4 muxing...")
-            videoEncoder.signalEndOfInputStream()
-            drainVideoStep(endOfStream = true)
-
-            // Finish remaining AAC audio stream
+            // Encode & drain remaining AAC audio
+            var audioStalls = 0
             while (!audioOutputDone) {
+                coroutineContext.ensureActive()
                 if (!audioInputDone) {
-                    feedAudioStep(allowEos = true)
+                    feedAudioStep(allowEos = pcmOffset >= unifiedPcm44100Mono.size)
                 }
                 drainAudioStep(10_000)
+                audioStalls++
+                if (audioStalls > 10_000) {
+                    throw IllegalStateException("Nag-timeout ang AAC audio encoding habang nagmu-mux.")
+                }
             }
 
-            if (muxerStarted) {
-                mediaMuxer.stop()
-            } else {
-                throw IllegalStateException("MediaMuxer failed to receive both video and audio output formats")
-            }
-
-            // 7. Save final .mp4 into Android MediaStore (Movies/ToonForgeTagalog) & _cover.jpg
-            val savedUri = galleryRepository.saveMp4ToMediaStore(
-                tempMp4File = tempMp4File,
-                displayName = displayName,
-                durationMs = totalDurationMs.toLong()
-            )
-            val savedCoverFile = capturedCoverBitmap?.let { bmp ->
-                galleryRepository.saveCoverThumbnail(bmp, displayName)
-            }
-            ExportResult(
-                mediaStoreUri = savedUri,
-                displayName = displayName,
-                durationMs = totalDurationMs.toLong(),
-                coverFilePath = savedCoverFile?.absolutePath
-            )
+            finalMuxer.stop()
         } finally {
-            runCatching { capturedCoverBitmap?.recycle() }
-            runCatching { frameBitmap?.recycle() }
-            if (glTextureId != 0) {
-                runCatching { GLES20.glDeleteTextures(1, intArrayOf(glTextureId), 0) }
-            }
-            if (glProgram != 0) {
-                runCatching { GLES20.glDeleteProgram(glProgram) }
-            }
-            if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
-                runCatching {
-                    EGL14.eglMakeCurrent(
-                        eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-                    )
-                }
-                if (eglSurface !== EGL14.EGL_NO_SURFACE) {
-                    runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
-                }
-                if (eglContext !== EGL14.EGL_NO_CONTEXT) {
-                    runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
-                }
-                runCatching { EGL14.eglTerminate(eglDisplay) }
-            }
-            runCatching { inputSurface?.release() }
-            runCatching { videoEncoder?.stop() }
-            runCatching { videoEncoder?.release() }
+            runCatching { probeExtractor?.release() }
             runCatching { audioEncoder?.stop() }
             runCatching { audioEncoder?.release() }
-            runCatching { mediaMuxer?.release() }
-            runCatching { if (tempMp4File.exists()) tempMp4File.delete() }
-            runCatching { cleanupTemporaryCacheBuffers(tempCacheDir) }
+            runCatching { finalMuxer?.release() }
+        }
+    }
+
+    private fun verifyMuxedMp4(mp4File: File, expectedDurationMs: Long) {
+        if (!mp4File.exists() || mp4File.length() < 1024L) {
+            throw IllegalStateException("Walang laman o kulang ang nabuong MP4 file.")
+        }
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(mp4File.absolutePath)
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                .equals("yes", ignoreCase = true)
+            val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                .equals("yes", ignoreCase = true)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val err = RenderHealthUtils.validateMuxedMediaMetadata(
+                hasVideo = hasVideo,
+                hasAudio = hasAudio,
+                muxedDurationMs = durationMs,
+                expectedDurationMs = expectedDurationMs
+            )
+            if (err != null) {
+                throw IllegalStateException(err)
+            }
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -547,7 +952,6 @@ class DeterministicVideoExporter(
 
         GLES20.glUseProgram(program)
 
-        // Fullscreen quad with upright Android Bitmap V-coordinate mapping
         val quadVertices = floatArrayOf(
             // X, Y, U, V
             -1f, -1f, 0f, 1f,

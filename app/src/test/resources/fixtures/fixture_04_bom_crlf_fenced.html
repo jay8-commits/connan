@@ -1,0 +1,56 @@
+﻿```html
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture 01 - Cat and Rat 4 Scenes</title>
+</head>
+<body>
+  <svg id="stage" viewBox="0 0 1080 1920">
+    <rect width="1080" height="1920" fill="#0F172A" />
+  </svg>
+  <script>
+    window.STORYBOARD_SCENES = [
+      {
+        "id": 1,
+        "speaker": "rat",
+        "emotion": "curious",
+        "narration": "Nakita mo ba kung saan napunta ang gintong susi ng bodega?",
+        "duration": 3.2,
+        "sfx": "SUB_BASS_IMPACT"
+      },
+      {
+        "id": 2,
+        "speaker": "cat",
+        "emotion": "calm",
+        "narration": "Huminahon ka muna, nakita ko itong nakatago sa ilalim ng mesa.",
+        "duration": 3.8,
+        "sfx": "POP_CALLOUT"
+      },
+      {
+        "id": 3,
+        "speaker": "rat",
+        "emotion": "excited",
+        "narration": "Tara na agad bago pa magising ang bantay sa kabilang pinto!",
+        "duration": 3.5,
+        "sfx": "WHOOSH_CUT"
+      },
+      {
+        "id": 4,
+        "speaker": "cat",
+        "emotion": "happy",
+        "narration": "Magaling, sabay nating buksan ang lumang baul ngayong gabi.",
+        "duration": 3.6,
+        "sfx": "DING_SUCCESS"
+      }
+    ];
+
+    window.setSceneTimings = function(durations) { window.__timings = durations; };
+    window.setAspectRatio = function(ratio) { window.__aspectRatio = ratio; };
+    window.seekToTime = function(t) { window.__seekTime = t; };
+    window.setSceneTime = function(idx, t) { window.__sceneTime = [idx, t]; };
+    window.__toonforgeReady = true;
+  </script>
+</body>
+</html>
+```

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
 import com.example.llm.DirectStoryboardParser
 import com.example.model.PipelineStep
+import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
@@ -106,6 +108,7 @@ fun StudioScreen(
     viewModel: MainViewModel,
     onOpenVideosTab: () -> Unit,
     onOpenSettingsTab: () -> Unit = {},
+    onOpenPreviewTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,6 +118,7 @@ fun StudioScreen(
     val directScriptText by viewModel.directScriptText.collectAsStateWithLifecycle()
     val aspectRatio by viewModel.aspectRatio.collectAsStateWithLifecycle()
     val stagedRenderQueue by viewModel.stagedRenderQueue.collectAsStateWithLifecycle()
+    val availableCheckpoint by viewModel.availableCheckpoint.collectAsStateWithLifecycle()
 
     var voiceInput by remember(settings.selectedVoiceId) {
         mutableStateOf(settings.selectedVoiceId)
@@ -182,6 +186,7 @@ fun StudioScreen(
                     clipboardManager.setText(AnnotatedString(DirectStoryboardParser.COPY_JSON_TEMPLATE))
                     viewModel.notifyMessage("Copied JSON storyboard template to clipboard")
                 },
+                onOpenPreview = onOpenPreviewTab,
                 onClear = { viewModel.updateDirectScriptText("") }
             )
 
@@ -201,34 +206,56 @@ fun StudioScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(ForgeCoral.copy(alpha = 0.14f))
-                                .border(1.dp, ForgeCoral.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
-                                tint = ForgeCoral,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ForgeCoral.copy(alpha = 0.14f))
+                                    .border(1.dp, ForgeCoral.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = ForgeCoral,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Video Format & Dual Voices",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Canvas aspect ratio & ${settings.ttsProvider.displayName} routing",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
                         }
-                        Column {
+                        Surface(
+                            onClick = onOpenSettingsTab,
+                            color = ForgeCyan.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("studio_active_provider_badge")
+                        ) {
                             Text(
-                                text = "Video Format & Dual Voices",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Canvas aspect ratio & ElevenLabs character routing",
+                                text = settings.ttsProvider.displayName,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                                color = ForgeCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
@@ -288,75 +315,134 @@ fun StudioScreen(
                         }
                     }
 
-                    // ElevenLabs Voice Presets + Editable Dual Voice IDs
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        BuiltInPrompts.VOICE_PRESETS.forEach { preset ->
-                            val active = voiceInput == preset.id
-                            FilterChip(
-                                selected = active,
-                                onClick = {
-                                    voiceInput = preset.id
-                                    viewModel.selectVoiceId(preset.id)
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = ForgeCoral.copy(alpha = 0.18f),
-                                    selectedLabelColor = ForgeCoral
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
+                    CompactQualityAndCaptionControls(
+                        selectedQuality = settings.videoQuality,
+                        selectedCaptionStyle = settings.captionStyle,
+                        onSelectQuality = { viewModel.setVideoQuality(it) },
+                        onSelectCaptionStyle = { viewModel.setCaptionStyle(it) }
+                    )
+
+                    if (settings.ttsProvider == TtsProviderType.ELEVEN_LABS) {
+                        // ElevenLabs Voice Presets + Editable Dual Voice IDs
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BuiltInPrompts.VOICE_PRESETS.forEach { preset ->
+                                val active = voiceInput == preset.id
+                                FilterChip(
                                     selected = active,
-                                    borderColor = StudioOutline,
-                                    selectedBorderColor = ForgeCoral.copy(alpha = 0.7f)
-                                ),
-                                label = {
+                                    onClick = {
+                                        voiceInput = preset.id
+                                        viewModel.selectVoiceId(preset.id)
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ForgeCoral.copy(alpha = 0.18f),
+                                        selectedLabelColor = ForgeCoral
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = active,
+                                        borderColor = StudioOutline,
+                                        selectedBorderColor = ForgeCoral.copy(alpha = 0.7f)
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = "${preset.name} • ${preset.tag}",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = voiceInput,
+                            onValueChange = { raw ->
+                                val clean = raw.replace("\r", "").replace("\n", "").trim()
+                                voiceInput = clean
+                                viewModel.selectVoiceId(clean)
+                            },
+                            label = { Text("Primary Voice ID (Narrator / Character 1)") },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = "Primary Voice ID")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_id_input"),
+                            colors = studioTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = voiceCatInput,
+                            onValueChange = { raw ->
+                                val clean = raw.replace("\r", "").replace("\n", "").trim()
+                                voiceCatInput = clean
+                                viewModel.setSecondaryVoiceId(clean)
+                            },
+                            label = { Text("Secondary Voice ID (Character 2 — Optional)") },
+                            placeholder = {
+                                Text("Used for: ${settings.secondarySpeakerNames.joinToString(", ").ifBlank { "cat" }}")
+                            },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = "Secondary Voice ID")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_id_cat_input"),
+                            colors = studioTextFieldColors()
+                        )
+                    } else {
+                        val primarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
+                            settings.effectiveEdgePrimaryVoice
+                        } else {
+                            settings.effectivePhonePrimaryVoice.ifBlank { "Auto Filipino Voice" }
+                        }
+                        val secondarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
+                            settings.effectiveEdgeSecondaryVoice
+                        } else {
+                            settings.effectivePhoneSecondaryVoice.ifBlank { "Same as primary" }
+                        }
+                        Surface(
+                            color = StudioSurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioOutline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
-                                        text = "${preset.name} • ${preset.tag}",
-                                        style = MaterialTheme.typography.labelSmall
+                                        text = "Primary: $primarySummary",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Secondary: $secondarySummary",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            )
+                                TextButton(onClick = onOpenSettingsTab) {
+                                    Text("Configure", color = ForgeAmber, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
-                    OutlinedTextField(
-                        value = voiceInput,
-                        onValueChange = { raw ->
-                            val clean = raw.replace("\r", "").replace("\n", "").trim()
-                            voiceInput = clean
-                            viewModel.selectVoiceId(clean)
-                        },
-                        label = { Text("Primary Voice ID (Narrator / Character 1)") },
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Primary Voice ID")
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_id_input"),
-                        colors = studioTextFieldColors()
-                    )
-                    OutlinedTextField(
-                        value = voiceCatInput,
-                        onValueChange = { raw ->
-                            val clean = raw.replace("\r", "").replace("\n", "").trim()
-                            voiceCatInput = clean
-                            viewModel.setSecondaryVoiceId(clean)
-                        },
-                        label = { Text("Secondary Voice ID (Character 2 — Optional)") },
-                        placeholder = { Text("Used when scene speaker == \"cat\"") },
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Secondary Voice ID")
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_id_cat_input"),
-                        colors = studioTextFieldColors()
-                    )
                 }
             }
 
@@ -373,6 +459,14 @@ fun StudioScreen(
                 stagedRenderQueue.size
             }
             val maxQueue = com.example.service.VideoGenerationService.MAX_BATCH_QUEUE_SIZE
+
+            if (availableCheckpoint != null && !progress.isRunning) {
+                ResumeCheckpointCard(
+                    checkpoint = availableCheckpoint!!,
+                    onResume = { viewModel.resumeRender() },
+                    onDiscard = { viewModel.discardCheckpoint() }
+                )
+            }
 
             if (!progress.isRunning) {
                 Row(
@@ -523,8 +617,14 @@ fun StudioScreen(
             if (progress.step != PipelineStep.IDLE) {
                 PipelineProgressCard(
                     progress = progress,
+                    canResumeFromCheckpoint = availableCheckpoint != null,
                     onOpenVideos = onOpenVideosTab,
-                    onOpenSettingsTab = onOpenSettingsTab
+                    onOpenSettingsTab = onOpenSettingsTab,
+                    onResumeRender = { viewModel.resumeRender() },
+                    onCopyLog = {
+                        clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticLogText()))
+                        viewModel.notifyMessage("Copied diagnostic log (no API keys included)")
+                    }
                 )
             }
 
@@ -669,6 +769,7 @@ private fun DirectScriptInputCard(
     onScriptChange: (String) -> Unit,
     onImportFile: () -> Unit,
     onCopyTemplate: () -> Unit,
+    onOpenPreview: () -> Unit,
     onClear: () -> Unit
 ) {
     val summary = remember(scriptText) {
@@ -739,7 +840,7 @@ private fun DirectScriptInputCard(
             }
 
             Text(
-                text = "Paste scene JSON, HTML5/SVG animation code, or plain script in any language — renders with ElevenLabs TTS & MP4 export.",
+                text = "Paste scene JSON, HTML5/SVG animation code, or plain script in any language — renders with your selected TTS voice & MP4 export.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
             )
@@ -814,11 +915,39 @@ private fun DirectScriptInputCard(
                 colors = studioTextFieldColors()
             )
 
-            if (scriptText.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onOpenPreview,
+                    enabled = scriptText.isNotBlank(),
+                    border = BorderStroke(
+                        1.dp,
+                        if (scriptText.isNotBlank()) ForgeAmber.copy(alpha = 0.7f) else StudioOutline
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_preview_button")
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Slideshow,
+                        contentDescription = "Preview storyboard",
+                        tint = if (scriptText.isNotBlank()) ForgeAmber else TextSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Preview (360×640)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (scriptText.isNotBlank()) ForgeAmber else TextSecondary
+                    )
+                }
+
+                if (scriptText.isNotEmpty()) {
                     TextButton(
                         onClick = onClear,
                         modifier = Modifier
@@ -928,10 +1057,100 @@ private fun BatchQueuePreviewCard(
 }
 
 @Composable
+private fun ResumeCheckpointCard(
+    checkpoint: com.example.model.RenderCheckpointSummary,
+    onResume: () -> Unit,
+    onDiscard: () -> Unit
+) {
+    val framesDone = (checkpoint.lastRenderedFrameIndex + 1).coerceAtLeast(0)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurfaceElevated),
+        border = BorderStroke(1.dp, ForgeAmber.copy(alpha = 0.7f)),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("resume_checkpoint_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Incomplete Render Saved",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ForgeAmber,
+                    fontWeight = FontWeight.Bold
+                )
+                if (checkpoint.providerName.isNotBlank()) {
+                    Text(
+                        text = checkpoint.providerName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ForgeCyan
+                    )
+                }
+            }
+            Text(
+                text = "${checkpoint.title} • $framesDone / ${checkpoint.totalFrames} frames rendered (audio saved)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (checkpoint.pauseReason.isNotBlank()) {
+                Text(
+                    text = checkpoint.pauseReason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onResume,
+                    colors = ButtonDefaults.buttonColors(containerColor = ForgeAmber),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("resume_render_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Resume Render",
+                        tint = Color.Black,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Resume", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onDiscard,
+                    border = BorderStroke(1.dp, StudioOutline),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("discard_checkpoint_button")
+                ) {
+                    Text("Discard", color = TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PipelineProgressCard(
     progress: com.example.model.GenerationProgress,
+    canResumeFromCheckpoint: Boolean,
     onOpenVideos: () -> Unit,
-    onOpenSettingsTab: () -> Unit
+    onOpenSettingsTab: () -> Unit,
+    onResumeRender: () -> Unit,
+    onCopyLog: () -> Unit
 ) {
     val steps = listOf(
         PipelineStep.SCRIPT,
@@ -1029,6 +1248,30 @@ private fun PipelineProgressCard(
                 trackColor = StudioSurfaceHighlight
             )
 
+            if (progress.warnings.isNotEmpty()) {
+                Surface(
+                    color = ForgeAmber.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ForgeAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pipeline_warnings_box")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        progress.warnings.forEach { warning ->
+                            Text(
+                                text = "Notice: $warning",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ForgeAmber
+                            )
+                        }
+                    }
+                }
+            }
+
             if (progress.step == PipelineStep.ERROR) {
                 val rawErr = progress.errorMessage?.takeIf { it.isNotBlank() } ?: progress.statusMessage
                 Surface(
@@ -1066,6 +1309,29 @@ private fun PipelineProgressCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                        if ((progress.canResume || canResumeFromCheckpoint) && !progress.isRunning) {
+                            Button(
+                                onClick = onResumeRender,
+                                colors = ButtonDefaults.buttonColors(containerColor = ForgeAmber),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("error_resume_render_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Resume from checkpoint",
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Resume Saved Render",
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = onOpenSettingsTab,
@@ -1111,6 +1377,31 @@ private fun PipelineProgressCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text("Watch in Videos Gallery", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onCopyLog,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_log_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy diagnostic log",
+                        tint = ForgeCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Copy log",
+                        color = ForgeCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

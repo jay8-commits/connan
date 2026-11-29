@@ -5,9 +5,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +25,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,9 +49,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.screens.PreviewScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.VideosScreen
@@ -48,6 +62,7 @@ import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ToonForgeTheme
 import com.example.ui.viewmodel.MainViewModel
 
@@ -69,7 +84,9 @@ fun ToonForgeApp(
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val clipboardManager = LocalClipboardManager.current
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    val progress by viewModel.progress.collectAsStateWithLifecycle()
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage
@@ -82,6 +99,67 @@ fun ToonForgeApp(
     // Return to Studio tab on back press from secondary tabs
     if (selectedTab != 0) {
         BackHandler { selectedTab = 0 }
+    }
+
+    progress.fallbackPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissFallbackPrompt() },
+            containerColor = StudioSurface,
+            title = {
+                Text(
+                    text = "${prompt.failedProvider.displayName} Failed",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${prompt.failedProvider.displayName} failed on scene ${prompt.failedSceneNumber}. Use another voice for the WHOLE video?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = prompt.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    prompt.availableAlternatives.forEach { alt ->
+                        val label = buildString {
+                            append("Use ${alt.displayName}")
+                            alt.badge?.let { append(" ($it)") }
+                        }
+                        Button(
+                            onClick = { viewModel.retryWithAlternativeProvider(prompt, alt) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("fallback_use_${alt.storageKey}")
+                        ) {
+                            Text(label, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticLogText()))
+                        viewModel.notifyMessage("Copied diagnostic log (no API keys included)")
+                    },
+                    modifier = Modifier.testTag("fallback_copy_log_button")
+                ) {
+                    Text("Copy log")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissFallbackPrompt() },
+                    modifier = Modifier.testTag("fallback_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -121,13 +199,26 @@ fun ToonForgeApp(
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = {
+                        Icon(
+                            imageVector = if (selectedTab == 1) Icons.Rounded.Slideshow else Icons.Outlined.Slideshow,
+                            contentDescription = "Preview"
+                        )
+                    },
+                    label = { Text("Preview") },
+                    colors = navColors,
+                    modifier = Modifier.testTag("nav_tab_preview")
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
                     onClick = {
-                        selectedTab = 1
+                        selectedTab = 2
                         viewModel.refreshVideos()
                     },
                     icon = {
                         Icon(
-                            imageVector = if (selectedTab == 1) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary,
+                            imageVector = if (selectedTab == 2) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary,
                             contentDescription = "Videos"
                         )
                     },
@@ -136,15 +227,15 @@ fun ToonForgeApp(
                     modifier = Modifier.testTag("nav_tab_videos")
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = {
                         Icon(
-                            imageVector = if (selectedTab == 2) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                            contentDescription = "API & Settings"
+                            imageVector = if (selectedTab == 3) Icons.Rounded.Settings else Icons.Outlined.Settings,
+                            contentDescription = "Settings"
                         )
                     },
-                    label = { Text("API & Settings") },
+                    label = { Text("Settings") },
                     colors = navColors,
                     modifier = Modifier.testTag("nav_tab_settings")
                 )
@@ -161,15 +252,22 @@ fun ToonForgeApp(
                 0 -> StudioScreen(
                     viewModel = viewModel,
                     onOpenVideosTab = {
-                        selectedTab = 1
+                        selectedTab = 2
                         viewModel.refreshVideos()
                     },
                     onOpenSettingsTab = {
-                        selectedTab = 2
+                        selectedTab = 3
+                    },
+                    onOpenPreviewTab = {
+                        selectedTab = 1
                     }
                 )
-                1 -> VideosScreen(viewModel = viewModel)
-                2 -> SettingsScreen(viewModel = viewModel)
+                1 -> PreviewScreen(
+                    viewModel = viewModel,
+                    onOpenStudioTab = { selectedTab = 0 }
+                )
+                2 -> VideosScreen(viewModel = viewModel)
+                3 -> SettingsScreen(viewModel = viewModel)
             }
         }
     }

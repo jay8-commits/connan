@@ -18,21 +18,46 @@ import android.view.Choreographer
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONTokener
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
+
+class WebViewRenderProcessGoneException(
+    val timeSec: Double,
+    val recentErrors: List<String>,
+    message: String
+) : RuntimeException(message)
+
+class WebViewJsException(
+    val timeSec: Double,
+    val jsError: String,
+    val recentErrors: List<String>,
+    message: String
+) : RuntimeException(message)
+
+class WebViewFrameTimeoutException(
+    val timeSec: Double,
+    val recentErrors: List<String>,
+    message: String
+) : RuntimeException(message)
 
 /**
  * Offscreen 1080x1920 / 1920x1080 deterministic WebView frame renderer that drives
@@ -55,6 +80,9 @@ class WebViewFrameRenderer private constructor(
         @Volatile
         private var slowWholeDocEnabled = false
 
+        private const val PER_FRAME_TIMEOUT_MS = 10_000L
+        private const val MAX_RECENT_JS_ERRORS = 8
+
         fun buildSetSceneTimingsScript(durationsSec: List<Double>): String {
             val formatted = durationsSec.joinToString(",") { sec ->
                 String.format(java.util.Locale.US, "%.4f", sec.coerceAtLeast(0.05))
@@ -70,6 +98,28 @@ class WebViewFrameRenderer private constructor(
         fun buildLoadEpisodeJsonScript(episodeJson: String): String {
             val quotedJson = org.json.JSONObject.quote(episodeJson)
             return "if(typeof window.loadEpisodeJSON==='function'){window.loadEpisodeJSON($quotedJson);}"
+        }
+
+        fun buildSeekToTimeScript(seconds: Double): String {
+            val formattedSec = String.format(java.util.Locale.US, "%.2f", seconds.coerceAtLeast(0.0))
+            return "if(typeof window.seekToTime==='function'){window.seekToTime($formattedSec);}"
+        }
+
+        fun wrapStatementWithErrorCapture(statement: String): String {
+            return "(function(){try{$statement;return 'OK';}catch(e){return 'ERR:'+(e&&e.message?e.message:String(e));}})();"
+        }
+
+        fun decodeEvalJsResult(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return ""
+            return runCatching {
+                when (val parsed = JSONTokener(trimmed).nextValue()) {
+                    is String -> parsed
+                    else -> parsed?.toString().orEmpty()
+                }
+            }.getOrElse {
+                trimmed.removeSurrounding("\"")
+            }
         }
 
         /**
@@ -147,6 +197,24 @@ class WebViewFrameRenderer private constructor(
     private var rendererCrashed: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRafLatches = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val jsErrorLock = Any()
+    private val recentJsErrors = ArrayDeque<String>(MAX_RECENT_JS_ERRORS)
+
+    fun recordJsError(message: String) {
+        val clean = message.replace('\n', ' ').trim()
+        if (clean.isEmpty()) return
+        synchronized(jsErrorLock) {
+            if (recentJsErrors.size >= MAX_RECENT_JS_ERRORS) {
+                recentJsErrors.removeFirst()
+            }
+            recentJsErrors.addLast(clean)
+        }
+        Log.w(TAG, clean)
+    }
+
+    fun getRecentJsErrors(): List<String> = synchronized(jsErrorLock) {
+        recentJsErrors.toList()
+    }
 
     private inner class RafJsBridge {
         @JavascriptInterface
@@ -188,6 +256,23 @@ class WebViewFrameRenderer private constructor(
             }
             addJavascriptInterface(RafJsBridge(), "__tfBridge")
             layoutParams = ViewGroup.LayoutParams(width, height)
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        val level = consoleMessage.messageLevel()
+                        val msg = consoleMessage.message().orEmpty()
+                        if (level == ConsoleMessage.MessageLevel.ERROR ||
+                            msg.contains("Uncaught", ignoreCase = true) ||
+                            msg.contains("TypeError", ignoreCase = true) ||
+                            msg.contains("ReferenceError", ignoreCase = true) ||
+                            msg.contains("SyntaxError", ignoreCase = true)
+                        ) {
+                            recordJsError("Console(L${consoleMessage.lineNumber()}): $msg")
+                        }
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -210,6 +295,7 @@ class WebViewFrameRenderer private constructor(
                         true
                     }
                     rendererCrashed = true
+                    recordJsError("WebView renderer process gone (didCrash=$didCrash)")
                     Log.e(TAG, "Offscreen WebView renderer process gone (didCrash=$didCrash)")
                     if (!pageFinished.isCompleted) {
                         pageFinished.complete(Unit)
@@ -249,10 +335,22 @@ class WebViewFrameRenderer private constructor(
         withTimeoutOrNull(12_000L) {
             pageFinished.await()
         }
-        if (rendererCrashed) return
+        if (rendererCrashed) {
+            throw WebViewRenderProcessGoneException(
+                timeSec = 0.0,
+                recentErrors = getRecentJsErrors(),
+                message = "Nag-crash ang WebView bago magsimula ang pag-render."
+            )
+        }
         layoutWebView(wv)
         awaitReadyFlag(wv)
-        if (rendererCrashed) return
+        if (rendererCrashed) {
+            throw WebViewRenderProcessGoneException(
+                timeSec = 0.0,
+                recentErrors = getRecentJsErrors(),
+                message = "Nag-crash ang WebView habang hinihintay ang storyboard."
+            )
+        }
         if (episodeJson.isNotBlank()) {
             evaluateLoadEpisodeJsonOnWebView(wv, episodeJson)
         }
@@ -293,31 +391,32 @@ class WebViewFrameRenderer private constructor(
         awaitVisualCommit(wv)
     }
 
-    private suspend fun evaluateLoadEpisodeJsonOnWebView(wv: WebView, episodeJson: String) {
-        val js = buildLoadEpisodeJsonScript(episodeJson)
-        suspendCancellableCoroutine<Unit> { cont ->
-            wv.evaluateJavascript(js) {
-                if (cont.isActive) cont.resume(Unit)
+    private suspend fun evaluateJsCapturingErrors(wv: WebView, label: String, js: String): String {
+        val raw = suspendCancellableCoroutine<String?> { cont ->
+            wv.evaluateJavascript(js) { value ->
+                if (cont.isActive) cont.resume(value)
             }
         }
+        val decoded = decodeEvalJsResult(raw)
+        if (decoded.startsWith("ERR:")) {
+            recordJsError("$label -> ${decoded.removePrefix("ERR:")}")
+        }
+        return decoded
+    }
+
+    private suspend fun evaluateLoadEpisodeJsonOnWebView(wv: WebView, episodeJson: String) {
+        val js = wrapStatementWithErrorCapture(buildLoadEpisodeJsonScript(episodeJson))
+        evaluateJsCapturingErrors(wv, "loadEpisodeJSON", js)
     }
 
     private suspend fun evaluateAspectRatioOnWebView(wv: WebView, ratioKey: String) {
-        val js = buildSetAspectRatioScript(ratioKey)
-        suspendCancellableCoroutine<Unit> { cont ->
-            wv.evaluateJavascript(js) {
-                if (cont.isActive) cont.resume(Unit)
-            }
-        }
+        val js = wrapStatementWithErrorCapture(buildSetAspectRatioScript(ratioKey))
+        evaluateJsCapturingErrors(wv, "setAspectRatio", js)
     }
 
     private suspend fun evaluateSceneTimingsOnWebView(wv: WebView, durationsSec: List<Double>) {
-        val js = buildSetSceneTimingsScript(durationsSec)
-        suspendCancellableCoroutine<Unit> { cont ->
-            wv.evaluateJavascript(js) {
-                if (cont.isActive) cont.resume(Unit)
-            }
-        }
+        val js = wrapStatementWithErrorCapture(buildSetSceneTimingsScript(durationsSec))
+        evaluateJsCapturingErrors(wv, "setSceneTimings", js)
     }
 
     private fun tryCreateHardwarePresentationContext(context: Context): Context? {
@@ -398,16 +497,52 @@ class WebViewFrameRenderer private constructor(
         pendingRafLatches.remove(token)
     }
 
-    private suspend fun seekAndAwaitAnimationFrame(wv: WebView, formattedSec: String) {
+    private suspend fun seekAndAwaitAnimationFrame(
+        wv: WebView,
+        seconds: Double,
+        formattedSec: String
+    ) {
         val token = "raf_${requestCounter.getAndIncrement()}"
         val latch = CompletableDeferred<Unit>()
         pendingRafLatches[token] = latch
-        val js = "(function(){if(typeof window.seekToTime==='function'){window.seekToTime($formattedSec);}requestAnimationFrame(function(){if(window.__tfBridge&&window.__tfBridge.onRafDone){window.__tfBridge.onRafDone('$token');}});})();"
-        suspendCancellableCoroutine<Unit> { cont ->
-            wv.evaluateJavascript(js) {
-                if (cont.isActive) cont.resume(Unit)
-            }
+        val js = "(function(){" +
+            "try{" +
+            "if(typeof window.seekToTime!=='function'){return 'ERR:MISSING_SEEK';}" +
+            "window.seekToTime($formattedSec);" +
+            "}catch(e){" +
+            "return 'ERR:THROW:'+(e&&e.message?e.message:String(e));" +
+            "}" +
+            "requestAnimationFrame(function(){" +
+            "if(window.__tfBridge&&window.__tfBridge.onRafDone){window.__tfBridge.onRafDone('$token');}" +
+            "});" +
+            "return 'OK';" +
+            "})();"
+
+        val evalResult = evaluateJsCapturingErrors(wv, "seekToTime($formattedSec)", js)
+        if (evalResult == "ERR:MISSING_SEEK") {
+            pendingRafLatches.remove(token)
+            val errMsg = "Walang window.seekToTime function sa HTML (t=${formattedSec}s)."
+            recordJsError(errMsg)
+            throw WebViewJsException(
+                timeSec = seconds,
+                jsError = "window.seekToTime is not defined",
+                recentErrors = getRecentJsErrors(),
+                message = errMsg
+            )
         }
+        if (evalResult.startsWith("ERR:THROW:")) {
+            pendingRafLatches.remove(token)
+            val jsErr = evalResult.removePrefix("ERR:THROW:").ifBlank { "Unknown JavaScript exception" }
+            val errMsg = "May JS error sa window.seekToTime sa t=${formattedSec}s: $jsErr"
+            recordJsError(errMsg)
+            throw WebViewJsException(
+                timeSec = seconds,
+                jsError = jsErr,
+                recentErrors = getRecentJsErrors(),
+                message = errMsg
+            )
+        }
+
         withTimeoutOrNull(450L) {
             latch.await()
         }
@@ -416,50 +551,114 @@ class WebViewFrameRenderer private constructor(
 
     suspend fun renderFrameAt(seconds: Double, targetBitmap: Bitmap): Boolean =
         withContext(Dispatchers.Main.immediate) {
-            if (rendererCrashed) return@withContext false
-            val wv = webView ?: return@withContext false
-            val formattedSec = String.format(java.util.Locale.US, "%.6f", seconds.coerceAtLeast(0.0))
+            currentCoroutineContext().ensureActive()
+            val formattedSec = String.format(java.util.Locale.US, "%.2f", seconds.coerceAtLeast(0.0))
+            if (rendererCrashed || webView == null) {
+                throw WebViewRenderProcessGoneException(
+                    timeSec = seconds,
+                    recentErrors = getRecentJsErrors(),
+                    message = "Nag-crash ang WebView renderer habang nagre-render sa t=${formattedSec}s."
+                )
+            }
 
-            // 1. Drive deterministic seekToTime(t) and wait for requestAnimationFrame completion
-            seekAndAwaitAnimationFrame(wv, formattedSec)
-            if (rendererCrashed) return@withContext false
-            wv.invalidate()
-            awaitVisualCommit(wv)
-            if (rendererCrashed) return@withContext false
+            var lastAttemptTimedOut = false
+            for (attempt in 1..2) {
+                currentCoroutineContext().ensureActive()
+                val wv = webView ?: throw WebViewRenderProcessGoneException(
+                    timeSec = seconds,
+                    recentErrors = getRecentJsErrors(),
+                    message = "Nawala ang WebView renderer habang nagre-render sa t=${formattedSec}s."
+                )
 
-            // 2. Capture hardware-accelerated VirtualDisplay + Presentation surface via PixelCopy
-            if (useHardwarePresentation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val win = presentation?.window
-                if (win != null) {
-                    if (captureViaPixelCopy(win, targetBitmap, formattedSec)) {
-                        return@withContext true
-                    }
-                    // Retry once after an additional rAF + visual commit while keeping LAYER_TYPE_HARDWARE active
-                    awaitNextAnimationFrame(wv)
-                    wv.invalidate()
-                    awaitVisualCommit(wv)
-                    if (captureViaPixelCopy(win, targetBitmap, formattedSec)) {
-                        return@withContext true
-                    }
-                    Log.e(
-                        TAG,
-                        "PixelCopy capture failed after retry at t=${formattedSec}s; keeping View.LAYER_TYPE_HARDWARE active (no LAYER_TYPE_NONE fallback)."
+                val result = withTimeoutOrNull(PER_FRAME_TIMEOUT_MS) {
+                    attemptRenderFrameOnMain(wv, seconds, targetBitmap)
+                }
+
+                if (rendererCrashed) {
+                    throw WebViewRenderProcessGoneException(
+                        timeSec = seconds,
+                        recentErrors = getRecentJsErrors(),
+                        message = "Nag-crash ang WebView renderer process sa t=${formattedSec}s."
                     )
-                    return@withContext false
-                } else {
-                    Log.e(
-                        TAG,
-                        "Presentation window is null at t=${formattedSec}s while hardware presentation is active."
-                    )
-                    return@withContext false
+                }
+
+                if (result == true) {
+                    return@withContext true
+                }
+
+                lastAttemptTimedOut = (result == null)
+                if (attempt == 1) {
+                    val note = if (lastAttemptTimedOut) {
+                        "Nag-timeout ang frame (>10s) sa t=${formattedSec}s; nag-retry ulit..."
+                    } else {
+                        "Nabigo ang PixelCopy sa t=${formattedSec}s; nag-retry ulit..."
+                    }
+                    recordJsError(note)
+                    runCatching { wv.invalidate() }
                 }
             }
 
-            // Software draw path only used when API < 26 or DisplayManager/Presentation couldn't initialize
-            val canvas = Canvas(targetBitmap)
-            wv.draw(canvas)
-            true
+            val recent = getRecentJsErrors()
+            val errSuffix = recent.lastOrNull()?.let { " Last JS note: $it" }.orEmpty()
+            val failMsg = if (lastAttemptTimedOut) {
+                "Nag-timeout (10s) ang WebView frame sa t=${formattedSec}s kahit na-retry na.$errSuffix"
+            } else {
+                "Hindi ma-capture ang WebView frame sa t=${formattedSec}s kahit na-retry na.$errSuffix"
+            }
+            throw WebViewFrameTimeoutException(
+                timeSec = seconds,
+                recentErrors = recent,
+                message = failMsg
+            )
         }
+
+    private suspend fun attemptRenderFrameOnMain(
+        wv: WebView,
+        seconds: Double,
+        targetBitmap: Bitmap
+    ): Boolean {
+        val formattedSec = String.format(java.util.Locale.US, "%.6f", seconds.coerceAtLeast(0.0))
+
+        // 1. Drive deterministic seekToTime(t) and wait for requestAnimationFrame completion
+        seekAndAwaitAnimationFrame(wv, seconds, formattedSec)
+        if (rendererCrashed) return false
+        wv.invalidate()
+        awaitVisualCommit(wv)
+        if (rendererCrashed) return false
+
+        // 2. Capture hardware-accelerated VirtualDisplay + Presentation surface via PixelCopy
+        if (useHardwarePresentation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val win = presentation?.window
+            if (win != null) {
+                if (captureViaPixelCopy(win, targetBitmap, formattedSec)) {
+                    return true
+                }
+                // Retry once after an additional rAF + visual commit while keeping LAYER_TYPE_HARDWARE active
+                awaitNextAnimationFrame(wv)
+                wv.invalidate()
+                awaitVisualCommit(wv)
+                if (captureViaPixelCopy(win, targetBitmap, formattedSec)) {
+                    return true
+                }
+                Log.e(
+                    TAG,
+                    "PixelCopy capture failed at t=${formattedSec}s; keeping View.LAYER_TYPE_HARDWARE active."
+                )
+                return false
+            } else {
+                Log.e(
+                    TAG,
+                    "Presentation window is null at t=${formattedSec}s while hardware presentation is active."
+                )
+                return false
+            }
+        }
+
+        // Software draw path only used when API < 26 or DisplayManager/Presentation couldn't initialize
+        val canvas = Canvas(targetBitmap)
+        wv.draw(canvas)
+        return true
+    }
 
     private suspend fun awaitVisualCommit(wv: WebView) {
         withTimeoutOrNull(400L) {

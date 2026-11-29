@@ -3,6 +3,9 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
@@ -15,15 +18,18 @@ import com.example.model.ActorAction
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.CameraMotion
+import com.example.model.CaptionStylePreset
 import com.example.model.CutawayStage
 import com.example.model.CutawaySubject
 import com.example.model.EnvironmentTheme
 import com.example.model.GenerationProgress
 import com.example.model.HudWidget
 import com.example.model.ImportedClipItem
+import com.example.model.PhoneTtsVoiceInfo
 import com.example.model.PipelineStep
 import com.example.model.PointerCallout
 import com.example.model.ProductionMode
+import com.example.model.RenderCheckpointSummary
 import com.example.model.SavedVideoItem
 import com.example.model.SceneScript
 import com.example.model.ScriptSourceMode
@@ -33,16 +39,31 @@ import com.example.model.StudioActorSpec
 import com.example.model.StudioCameraSpec
 import com.example.model.StudioSettings
 import com.example.model.TimelineScene
+import com.example.model.TtsFallbackPrompt
+import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
+import com.example.model.VideoQualityPreset
 import com.example.model.WordTiming
 import com.example.model.WorldFx
 import com.example.render.CharacterSpriteProcessor
+import com.example.render.RenderHealthUtils
+import com.example.service.DiagnosticLogBuffer
 import com.example.service.PipelineProgressBus
 import com.example.service.RenderBatchItem
+import com.example.service.RenderCheckpoint
+import com.example.service.RenderCheckpointManager
 import com.example.service.VideoGenerationService
+import com.example.tts.AudioPcmStitcher
 import com.example.tts.DetectedVoice
+import com.example.tts.EdgeTtsClient
+import com.example.tts.EdgeTtsConstants
 import com.example.tts.ElevenLabsClient
+import com.example.tts.ElevenLabsTtsProvider
+import com.example.tts.PhoneTtsProvider
+import com.example.tts.TtsProvider
+import com.example.tts.TtsSynthesisRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -126,8 +147,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _voiceDetectionBanner = MutableStateFlow<DetectionBannerState?>(null)
     val voiceDetectionBanner: StateFlow<DetectionBannerState?> = _voiceDetectionBanner.asStateFlow()
 
+    private val _phoneVoices = MutableStateFlow<List<PhoneTtsVoiceInfo>>(emptyList())
+    val phoneVoices: StateFlow<List<PhoneTtsVoiceInfo>> = _phoneVoices.asStateFlow()
+
+    private val _isLoadingPhoneVoices = MutableStateFlow(false)
+    val isLoadingPhoneVoices: StateFlow<Boolean> = _isLoadingPhoneVoices.asStateFlow()
+
+    private val _phoneVoiceLoadError = MutableStateFlow<String?>(null)
+    val phoneVoiceLoadError: StateFlow<String?> = _phoneVoiceLoadError.asStateFlow()
+
+    private val _testingVoiceProvider = MutableStateFlow<TtsProviderType?>(null)
+    val testingVoiceProvider: StateFlow<TtsProviderType?> = _testingVoiceProvider.asStateFlow()
+
+    private var voiceTestJob: Job? = null
+    @Volatile
+    private var activeTestTrack: AudioTrack? = null
+
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
+
+    private val _availableCheckpoint = MutableStateFlow<RenderCheckpointSummary?>(null)
+    val availableCheckpoint: StateFlow<RenderCheckpointSummary?> = _availableCheckpoint.asStateFlow()
+
+    private val _activeCheckpoint = MutableStateFlow<RenderCheckpoint?>(null)
+    val activeCheckpoint: StateFlow<RenderCheckpoint?> = _activeCheckpoint.asStateFlow()
 
     // Interactive Live Preview state
     private val _previewPlaying = MutableStateFlow(false)
@@ -158,6 +201,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshVideos()
+        viewModelScope.launch(Dispatchers.IO) {
+            RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
+            val cp = RenderCheckpointManager
+                .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
+            _activeCheckpoint.value = cp
+            _availableCheckpoint.value = cp?.toSummary()
+        }
         viewModelScope.launch {
             settings.collect { st ->
                 if (!directScriptHydrated && st.directScriptText.isNotEmpty() && _directScriptText.value.isEmpty()) {
@@ -176,11 +226,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             var lastCompletedBatchCount = 0
+            var wasRunning = false
             PipelineProgressBus.progress.collect { state ->
                 if (state.step == PipelineStep.COMPLETED || state.completedBatchCount > lastCompletedBatchCount) {
                     lastCompletedBatchCount = state.completedBatchCount
                     refreshVideos()
                 }
+                if (wasRunning && !state.isRunning) {
+                    refreshCheckpoint()
+                } else if (state.canResume || state.step == PipelineStep.COMPLETED || state.step == PipelineStep.IDLE) {
+                    refreshCheckpoint()
+                }
+                wasRunning = state.isRunning
             }
         }
         viewModelScope.launch {
@@ -669,31 +726,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return null
         }
 
-        val hasElevenLabsKey = snapshot.elevenLabsKeys.any {
-            ElevenLabsClient.cleanCredential(it.key).isNotEmpty()
-        }
         val effectiveVoice = cleanVoiceDraft.ifBlank { snapshot.effectiveVoiceId }
         val effectiveSecondaryVoice = cleanVoiceCatDraft ?: snapshot.effectiveSecondaryVoiceId
         val selectedRatio = _aspectRatio.value
-
-        val missing = buildList {
-            if (!hasElevenLabsKey) add("ElevenLabs API Key")
-            if (effectiveVoice.isBlank()) add("ElevenLabs Voice ID")
-        }
-
-        if (missing.isNotEmpty()) {
-            val errMsg = "Setup required before rendering: missing ${missing.joinToString(", ")}. Open API & Settings to configure your keys."
-            PipelineProgressBus.update { cur ->
-                cur.copy(
-                    step = PipelineStep.ERROR,
-                    statusMessage = errMsg,
-                    errorMessage = errMsg,
-                    isRunning = false
-                )
-            }
-            showMessage("Configure ${missing.first()} in API & Settings first")
-            return null
-        }
 
         val launchTopic = DirectStoryboardParser.deriveTopicTitle(scriptDraft)
         val effectiveStyle = if (mode == ProductionMode.CROSS_SECTION_EXPLAINER) {
@@ -711,10 +746,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             productionMode = mode,
             importedClipUris = clips.map { Uri.parse(it.uriString) },
             scriptSourceModeOverride = ScriptSourceMode.DIRECT_SCRIPT,
-            directScriptOverride = scriptDraft
+            directScriptOverride = scriptDraft,
+            ttsProviderOverride = snapshot.ttsProvider,
+            videoBitrateOverride = snapshot.videoQuality.bitrateBps,
+            captionStyleOverride = snapshot.captionStyle
         )
         val baseSummary = DirectStoryboardParser.estimatePreviewSummary(scriptDraft)
-        val summary = "$baseSummary • ${selectedRatio.shortLabel}"
+        val summary = "$baseSummary • ${selectedRatio.shortLabel} • ${snapshot.videoQuality.shortLabel} • ${snapshot.ttsProvider.displayName}"
         return request to summary
     }
 
@@ -774,6 +812,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             action = VideoGenerationService.ACTION_CANCEL
         }
         appContext.startService(intent)
+    }
+
+    fun refreshCheckpoint() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cp = RenderCheckpointManager
+                .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
+            _activeCheckpoint.value = cp
+            _availableCheckpoint.value = cp?.toSummary()
+        }
+    }
+
+    fun resumeRender() {
+        if (progress.value.isRunning) return
+        viewModelScope.launch {
+            val cp = withContext(Dispatchers.IO) {
+                RenderCheckpointManager
+                    .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
+            }
+            _activeCheckpoint.value = cp
+            val summary = cp?.toSummary()
+            if (summary == null) {
+                _availableCheckpoint.value = null
+                showMessage("Walang valid checkpoint na pwedeng i-resume.")
+                return@launch
+            }
+            val intent = Intent(appContext, VideoGenerationService::class.java).apply {
+                action = VideoGenerationService.ACTION_RESUME
+            }
+            ContextCompat.startForegroundService(appContext, intent)
+        }
+    }
+
+    fun discardCheckpoint() {
+        viewModelScope.launch(Dispatchers.IO) {
+            RenderCheckpointManager.clearCheckpoint(
+                RenderCheckpointManager.getCheckpointDir(appContext)
+            )
+            _activeCheckpoint.value = null
+            _availableCheckpoint.value = null
+            PipelineProgressBus.update { cur ->
+                if (cur.canResume) cur.copy(canResume = false) else cur
+            }
+            withContext(Dispatchers.Main) {
+                showMessage("Tinanggal ang saved render checkpoint.")
+            }
+        }
+    }
+
+    fun buildDiagnosticLogText(): String {
+        val snap = settings.value
+        val curProgress = progress.value
+        val secrets = snap.elevenLabsKeys.map { it.key }
+        return DiagnosticLogBuffer.buildDiagnosticReport(
+            progress = curProgress,
+            providerName = snap.ttsProvider.displayName,
+            knownSecrets = secrets
+        )
     }
 
     fun refreshVideos() {
@@ -927,6 +1022,270 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setVideoQuality(quality: VideoQualityPreset) {
+        viewModelScope.launch {
+            settingsStore.setVideoQuality(quality)
+        }
+    }
+
+    fun setCaptionStyle(preset: CaptionStylePreset) {
+        viewModelScope.launch {
+            settingsStore.setCaptionStyle(preset)
+        }
+    }
+
+    fun setTtsProvider(provider: TtsProviderType) {
+        viewModelScope.launch {
+            settingsStore.setTtsProvider(provider)
+            if (provider == TtsProviderType.PHONE_VOICE) {
+                refreshPhoneVoices()
+            }
+        }
+    }
+
+    fun setEdgePrimaryVoice(voice: String) {
+        viewModelScope.launch {
+            settingsStore.setEdgePrimaryVoice(voice)
+        }
+    }
+
+    fun setEdgeSecondaryVoice(voice: String) {
+        viewModelScope.launch {
+            settingsStore.setEdgeSecondaryVoice(voice)
+        }
+    }
+
+    fun setPhonePrimaryVoice(voice: String) {
+        viewModelScope.launch {
+            settingsStore.setPhonePrimaryVoice(voice)
+        }
+    }
+
+    fun setPhoneSecondaryVoice(voice: String) {
+        viewModelScope.launch {
+            settingsStore.setPhoneSecondaryVoice(voice)
+        }
+    }
+
+    fun addSecondarySpeaker(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val current = settingsStore.getSnapshot().secondarySpeakerNames
+            settingsStore.setSecondarySpeakers(current + clean)
+        }
+    }
+
+    fun removeSecondarySpeaker(name: String) {
+        viewModelScope.launch {
+            val current = settingsStore.getSnapshot().secondarySpeakerNames
+            settingsStore.setSecondarySpeakers(
+                current.filterNot { it.equals(name.trim(), ignoreCase = true) }
+            )
+        }
+    }
+
+    fun resetSecondarySpeakers() {
+        viewModelScope.launch {
+            settingsStore.resetSecondarySpeakers()
+            showMessage("Restored default secondary speakers (cat, elder, lola, secondary)")
+        }
+    }
+
+    fun refreshPhoneVoices() {
+        if (_isLoadingPhoneVoices.value) return
+        viewModelScope.launch {
+            _isLoadingPhoneVoices.value = true
+            _phoneVoiceLoadError.value = null
+            try {
+                val res = PhoneTtsProvider.listFilipinoVoices(appContext)
+                res.onSuccess { voices ->
+                    _phoneVoices.value = voices
+                    if (voices.isNotEmpty()) {
+                        val snap = settingsStore.getSnapshot()
+                        if (snap.effectivePhonePrimaryVoice.isBlank()) {
+                            settingsStore.setPhonePrimaryVoice(voices.first().name)
+                        }
+                    }
+                }.onFailure { err ->
+                    _phoneVoices.value = emptyList()
+                    _phoneVoiceLoadError.value = err.message ?: "Unable to query Android Text-to-Speech voices."
+                }
+            } finally {
+                _isLoadingPhoneVoices.value = false
+            }
+        }
+    }
+
+    fun stopVoiceTest() {
+        voiceTestJob?.cancel()
+        voiceTestJob = null
+        runCatching {
+            activeTestTrack?.pause()
+            activeTestTrack?.flush()
+            activeTestTrack?.release()
+        }
+        activeTestTrack = null
+        _testingVoiceProvider.value = null
+    }
+
+    fun testVoice(
+        providerOverride: TtsProviderType? = null,
+        voiceOverride: String? = null,
+        speedOverride: Float? = null
+    ) {
+        val currentTesting = _testingVoiceProvider.value
+        if (currentTesting != null) {
+            stopVoiceTest()
+            if (providerOverride == null || currentTesting == providerOverride) {
+                return
+            }
+        }
+
+        val snap = settings.value
+        val providerType = providerOverride ?: snap.ttsProvider
+        val chosenVoice = voiceOverride?.trim()?.takeIf { it.isNotEmpty() } ?: when (providerType) {
+            TtsProviderType.ELEVEN_LABS -> snap.effectiveVoiceId
+            TtsProviderType.EDGE_VOICE -> snap.effectiveEdgePrimaryVoice
+            TtsProviderType.PHONE_VOICE -> snap.effectivePhonePrimaryVoice
+        }
+        val speed = speedOverride ?: snap.narrationSpeed
+
+        voiceTestJob = viewModelScope.launch {
+            _testingVoiceProvider.value = providerType
+            val tempDir = File(appContext.cacheDir, "twis_voice_test_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            try {
+                val pcm = withContext(Dispatchers.IO) {
+                    val ttsProvider: TtsProvider = when (providerType) {
+                        TtsProviderType.ELEVEN_LABS -> ElevenLabsTtsProvider(
+                            client = elevenLabsClient,
+                            keyPoolProvider = { settingsStore.getSnapshot().elevenLabsKeys },
+                            ttsBaseUrl = snap.effectiveTtsBaseUrl,
+                            ttsModelId = snap.effectiveTtsModelId,
+                            onKeyStatusUpdate = { updated -> settingsStore.updateElevenLabsKeyEntry(updated) }
+                        )
+                        TtsProviderType.EDGE_VOICE -> EdgeTtsClient()
+                        TtsProviderType.PHONE_VOICE -> PhoneTtsProvider(appContext)
+                    }
+                    val out = ttsProvider.synthesize(
+                        TtsSynthesisRequest(
+                            sceneText = EdgeTtsConstants.SAMPLE_TEST_SENTENCE,
+                            speaker = "narrator",
+                            speed = speed,
+                            voice = chosenVoice,
+                            tempDir = tempDir,
+                            pronunciationDictionary = snap.pronunciationDictionary
+                        )
+                    )
+                    out.decodedPcm44100Mono ?: AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
+                        audioBytes = out.audioBytes,
+                        isWav = out.isWav,
+                        tempCacheDir = tempDir
+                    )
+                }
+
+                if (pcm.isEmpty()) {
+                    showMessage("Test voice returned empty audio.")
+                    return@launch
+                }
+
+                withContext(Dispatchers.IO) {
+                    playPcm44100Mono(pcm)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showMessage("${providerType.displayName} test failed: ${e.message ?: "Unknown error"}")
+            } finally {
+                runCatching { tempDir.deleteRecursively() }
+                if (_testingVoiceProvider.value == providerType) {
+                    _testingVoiceProvider.value = null
+                }
+            }
+        }
+    }
+
+    private suspend fun playPcm44100Mono(pcm: ByteArray) {
+        val sampleRate = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+        val bufferSize = maxOf(minBuf, pcm.size)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+
+        activeTestTrack = track
+        try {
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            val durationMs = ((pcm.size / 2.0 / sampleRate.toDouble()) * 1000.0).toLong() + 180L
+            delay(durationMs.coerceAtLeast(300L))
+        } finally {
+            runCatching {
+                track.pause()
+                track.flush()
+                track.release()
+            }
+            if (activeTestTrack === track) {
+                activeTestTrack = null
+            }
+        }
+    }
+
+    fun dismissFallbackPrompt() {
+        PipelineProgressBus.update { cur ->
+            cur.copy(fallbackPrompt = null)
+        }
+    }
+
+    fun retryWithAlternativeProvider(
+        prompt: TtsFallbackPrompt,
+        chosenProvider: TtsProviderType
+    ) {
+        PipelineProgressBus.update { cur ->
+            cur.copy(
+                fallbackPrompt = null,
+                step = PipelineStep.IDLE,
+                errorMessage = null,
+                statusMessage = "Switching whole video to ${chosenProvider.displayName}..."
+            )
+        }
+        viewModelScope.launch {
+            val items = VideoGenerationService.deserializeBatchItemsFromJson(prompt.batchItemsJson)
+                .map { it.copy(ttsProviderOverride = chosenProvider) }
+            if (items.isEmpty()) {
+                showMessage("Unable to restart render queue.")
+                return@launch
+            }
+            val queueFile = writeBatchQueueFile(items)
+            val intent = Intent(appContext, VideoGenerationService::class.java).apply {
+                action = VideoGenerationService.ACTION_START
+                putExtra(VideoGenerationService.EXTRA_BATCH_QUEUE_FILE, queueFile.absolutePath)
+            }
+            ContextCompat.startForegroundService(appContext, intent)
+        }
+    }
+
     fun saveTtsSettings(
         ttsBaseUrl: String = settings.value.effectiveTtsBaseUrl,
         ttsModelId: String = settings.value.effectiveTtsModelId,
@@ -955,6 +1314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        stopVoiceTest()
         previewBackdropCache.values.forEach { bmp ->
             runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }

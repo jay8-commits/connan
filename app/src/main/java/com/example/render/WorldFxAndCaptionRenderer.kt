@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import com.example.model.AnimationStyle
+import com.example.model.CaptionPillStyle
+import com.example.model.CaptionStylePreset
 import com.example.model.WordTiming
 import com.example.model.WorldFx
 import kotlin.math.abs
@@ -103,7 +105,8 @@ object WorldFxAndCaptionRenderer {
         style: AnimationStyle,
         wordTimings: List<WordTiming>,
         fallbackNarration: String,
-        currentMs: Double
+        currentMs: Double,
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
     ) {
         val u = minOf(w, h) / 1080f
         val sanitizedTimings = KaraokeCaptionRenderer.sanitizeCaptionWordTimings(wordTimings)
@@ -132,6 +135,7 @@ object WorldFxAndCaptionRenderer {
             words = visibleWords,
             canvasWidthPx = w,
             canvasHeightPx = h,
+            fontSizeScale = captionStyle.fontSizeScale,
             measureTextWidth = { text, fontPx ->
                 measurePaint.textSize = fontPx
                 measurePaint.measureText(text)
@@ -166,16 +170,25 @@ object WorldFxAndCaptionRenderer {
         val pillBottom = captionCenterY + totalBlockH * 0.5f + padV
         val pillRect = RectF(pillLeft, pillTop, pillLeft + pillWidth, pillBottom)
 
-        val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (style == AnimationStyle.STICKMAN_WHITEBOARD) 0xE6FAF6EE.toInt() else 0xC8080B14.toInt()
+        if (captionStyle.pillStyle != CaptionPillStyle.NONE) {
+            val useWhiteboardOverride = captionStyle == CaptionStylePreset.CLASSIC_DARK &&
+                style == AnimationStyle.STICKMAN_WHITEBOARD
+            val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (useWhiteboardOverride) 0xE6FAF6EE.toInt() else captionStyle.pillFillArgb
+            }
+            val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (useWhiteboardOverride) 0x44111827 else captionStyle.pillBorderArgb
+                setStyle(Paint.Style.STROKE)
+                strokeWidth = if (captionStyle.pillStyle == CaptionPillStyle.ACCENT_BORDER) 3.5f * u else 2f * u
+            }
+            val radius = when (captionStyle.pillStyle) {
+                CaptionPillStyle.SOLID_DARK -> 24f * u
+                CaptionPillStyle.ACCENT_BORDER -> 20f * u
+                else -> 18f * u
+            }
+            canvas.drawRoundRect(pillRect, radius, radius, pillFill)
+            canvas.drawRoundRect(pillRect, radius, radius, pillBorder)
         }
-        val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (style == AnimationStyle.STICKMAN_WHITEBOARD) 0x44111827 else 0x44FFFFFF
-            setStyle(Paint.Style.STROKE)
-            strokeWidth = 2f * u
-        }
-        canvas.drawRoundRect(pillRect, 18f * u, 18f * u, pillFill)
-        canvas.drawRoundRect(pillRect, 18f * u, 18f * u, pillBorder)
 
         val spaceW = fillPaint.measureText(" ")
         var globalWordOffset = 0
@@ -205,18 +218,23 @@ object WorldFxAndCaptionRenderer {
                 canvas.scale(popScale, popScale, cursorX + wordW * 0.5f, baselineY - textSizePx * 0.3f)
 
                 val dropPaint = Paint(strokePaint).apply {
-                    color = 0xAA000000.toInt()
+                    color = if (captionStyle.pillStyle == CaptionPillStyle.NONE) 0xCC000000.toInt() else 0xAA000000.toInt()
                     strokeWidth = maxOf(6f * u, textSizePx * 0.25f)
                 }
                 canvas.drawText(wt.word, cursorX, baselineY + 4f * u, dropPaint)
 
-                strokePaint.color = if (style == AnimationStyle.STICKMAN_WHITEBOARD) 0xFFFAF6EE.toInt() else 0xFF0B0E14.toInt()
-                strokePaint.strokeWidth = maxOf(5f * u, textSizePx * 0.23f)
+                val useWhiteboardText = captionStyle == CaptionStylePreset.CLASSIC_DARK &&
+                    style == AnimationStyle.STICKMAN_WHITEBOARD
+                strokePaint.color = if (useWhiteboardText) 0xFFFAF6EE.toInt() else captionStyle.strokeColorArgb
+                strokePaint.strokeWidth = maxOf(
+                    if (captionStyle.pillStyle == CaptionPillStyle.NONE) 7f * u else 5f * u,
+                    textSizePx * 0.23f
+                )
                 fillPaint.color = when {
-                    isDanger -> 0xFFFF453A.toInt()
-                    isKeyword || isActive -> 0xFFFFD60A.toInt()
-                    style == AnimationStyle.STICKMAN_WHITEBOARD -> 0xFF111827.toInt()
-                    else -> Color.WHITE
+                    isDanger -> captionStyle.dangerColorArgb
+                    isKeyword || isActive -> captionStyle.highlightColorArgb
+                    useWhiteboardText -> 0xFF111827.toInt()
+                    else -> captionStyle.textColorArgb
                 }
                 canvas.drawText(wt.word, cursorX, baselineY, strokePaint)
                 canvas.drawText(wt.word, cursorX, baselineY, fillPaint)

@@ -21,21 +21,37 @@ import com.example.data.VideoGalleryRepository
 import com.example.llm.DirectStoryboardParser
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
+import com.example.model.CaptionStylePreset
 import com.example.model.GenerationProgress
 import com.example.model.PipelineStep
+import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.ProductionMode
 import com.example.model.ScriptSourceMode
 import com.example.model.StoryNiche
 import com.example.model.TimelineScene
+import com.example.model.TtsFallbackPrompt
+import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.model.WordTiming
+import com.example.net.NetworkPreflightHelper
 import com.example.render.CharacterSpriteProcessor
 import com.example.render.DeterministicVideoExporter
 import com.example.render.ExternalClipFrameSource
+import com.example.render.RenderHealthUtils
 import com.example.render.StudioRendererBridge
 import com.example.render.WebViewFrameRenderer
+import com.example.render.WebViewFrameTimeoutException
+import com.example.render.WebViewJsException
+import com.example.render.WebViewRenderProcessGoneException
 import com.example.tts.AudioPcmStitcher
+import com.example.tts.EdgeTtsClient
 import com.example.tts.ElevenLabsClient
+import com.example.tts.ElevenLabsTtsProvider
+import com.example.tts.PhoneTtsProvider
+import com.example.tts.StitchedAudioTimeline
+import com.example.tts.TtsProvider
+import com.example.tts.TtsSynthesisRequest
+import com.example.tts.TtsTextUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,9 +64,11 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
 
 data class RenderBatchItem(
     val topic: String,
@@ -63,7 +81,10 @@ data class RenderBatchItem(
     val directScriptOverride: String,
     val voiceIdCatOverride: String = "",
     val aspectRatio: VideoAspectRatio = VideoAspectRatio.PORTRAIT_9_16,
-    val niche: StoryNiche = StoryNiche.SA_BAYANG_ITO
+    val niche: StoryNiche = StoryNiche.SA_BAYANG_ITO,
+    val ttsProviderOverride: TtsProviderType? = null,
+    val videoBitrateOverride: Int? = null,
+    val captionStyleOverride: CaptionStylePreset? = null
 )
 
 class VideoGenerationService : Service() {
@@ -71,6 +92,7 @@ class VideoGenerationService : Service() {
     companion object {
         const val ACTION_START = "com.example.action.START_GENERATION"
         const val ACTION_ENQUEUE = "com.example.action.ENQUEUE_GENERATION"
+        const val ACTION_RESUME = "com.example.action.RESUME_GENERATION"
         const val ACTION_CANCEL = "com.example.action.CANCEL_GENERATION"
         const val EXTRA_TOPIC = "extra_topic"
         const val EXTRA_STYLE = "extra_style"
@@ -84,24 +106,24 @@ class VideoGenerationService : Service() {
         const val EXTRA_SCRIPT_SOURCE_MODE = "extra_script_source_mode"
         const val EXTRA_DIRECT_SCRIPT = "extra_direct_script"
         const val EXTRA_BATCH_QUEUE_FILE = "extra_batch_queue_file"
+        const val EXTRA_TTS_PROVIDER_OVERRIDE = "extra_tts_provider_override"
         const val MAX_BATCH_QUEUE_SIZE = 5
 
         private const val CHANNEL_ID = "toonforge_render_channel"
         private const val NOTIFICATION_ID = 4201
 
+        @JvmOverloads
         fun resolveSceneVoiceId(
             speaker: String?,
             voiceIdRat: String,
-            voiceIdCat: String
-        ): String {
-            val cleanCat = voiceIdCat.replace("\r", "").replace("\n", "").trim()
-            val cleanRat = voiceIdRat.replace("\r", "").replace("\n", "").trim()
-            return if (speaker?.trim().equals("cat", ignoreCase = true) && cleanCat.isNotBlank()) {
-                cleanCat
-            } else {
-                cleanRat
-            }
-        }
+            voiceIdCat: String,
+            secondarySpeakers: Collection<String> = DEFAULT_SECONDARY_SPEAKERS
+        ): String = TtsTextUtils.resolveVoiceForSpeaker(
+            speaker = speaker,
+            primaryVoice = voiceIdRat,
+            secondaryVoice = voiceIdCat,
+            secondarySpeakers = secondarySpeakers
+        )
 
         fun serializeBatchItemsToJson(items: List<RenderBatchItem>): String {
             val arr = JSONArray()
@@ -119,6 +141,15 @@ class VideoGenerationService : Service() {
                         put("script_source_mode", item.scriptSourceModeOverride?.name.orEmpty())
                         put("direct_script", item.directScriptOverride)
                         put("clip_uris", JSONArray(item.importedClipUris.map { it.toString() }))
+                        if (item.ttsProviderOverride != null) {
+                            put("tts_provider_override", item.ttsProviderOverride.storageKey)
+                        }
+                        if (item.videoBitrateOverride != null) {
+                            put("video_bitrate_override", item.videoBitrateOverride)
+                        }
+                        if (item.captionStyleOverride != null) {
+                            put("caption_style_override", item.captionStyleOverride.storageKey)
+                        }
                     }
                 )
             }
@@ -147,6 +178,16 @@ class VideoGenerationService : Service() {
                             ?: AnimationStyle.ATMOSPHERIC_2D_STORY
                         val modeName = obj.optString("script_source_mode", "")
                         val sourceMode = modeName.takeIf { it.isNotBlank() }?.let { ScriptSourceMode.fromRaw(it) }
+                        val providerRaw = obj.optString("tts_provider_override", "").trim()
+                        val providerOverride = providerRaw.takeIf { it.isNotEmpty() }?.let {
+                            TtsProviderType.fromRaw(it)
+                        }
+                        val bitrateOverride = obj.optInt("video_bitrate_override", 0)
+                            .takeIf { it > 0 }
+                        val captionRaw = obj.optString("caption_style_override", "").trim()
+                        val captionOverride = captionRaw.takeIf { it.isNotEmpty() }?.let {
+                            CaptionStylePreset.fromRaw(it)
+                        }
                         add(
                             RenderBatchItem(
                                 topic = obj.optString("topic", "").trim(),
@@ -159,7 +200,10 @@ class VideoGenerationService : Service() {
                                 directScriptOverride = obj.optString("direct_script", ""),
                                 voiceIdCatOverride = obj.optString("voice_id_cat", ""),
                                 aspectRatio = VideoAspectRatio.fromRaw(obj.optString("aspect_ratio", "")),
-                                niche = StoryNiche.fromRaw(obj.optString("niche", ""))
+                                niche = StoryNiche.fromRaw(obj.optString("niche", "")),
+                                ttsProviderOverride = providerOverride,
+                                videoBitrateOverride = bitrateOverride,
+                                captionStyleOverride = captionOverride
                             )
                         )
                     }
@@ -174,6 +218,46 @@ class VideoGenerationService : Service() {
     private val renderQueue = ArrayDeque<RenderBatchItem>()
     private var totalBatchCount = 0
     private var completedBatchCount = 0
+
+    @Volatile
+    private var userCancelled = false
+    @Volatile
+    private var fgsTimedOut = false
+    @Volatile
+    private var latestCheckpoint: RenderCheckpoint? = null
+    @Volatile
+    private var pendingResumeCheckpoint: RenderCheckpoint? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        serviceScope.launch(Dispatchers.IO) {
+            RenderHealthUtils.cleanupStaleWorkDirs(cacheDir)
+        }
+    }
+
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout("Foreground service short timeout reached.")
+        super.onTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout("Android foreground service time limit reached.")
+        super.onTimeout(startId, fgsType)
+    }
+
+    private fun handleForegroundTimeout(reason: String) {
+        fgsTimedOut = true
+        userCancelled = false
+        val cpDir = RenderCheckpointManager.getCheckpointDir(applicationContext)
+        val cp = latestCheckpoint?.copy(pauseReason = reason, savedAtMs = System.currentTimeMillis())
+        if (cp != null) {
+            runCatching { RenderCheckpointManager.saveCheckpoint(cpDir, cp) }
+        }
+        DiagnosticLogBuffer.record("SERVICE", "$reason (checkpoint saved)", isError = true)
+        activeJob?.cancel(CancellationException(reason))
+        stopForegroundCompat()
+        stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -208,6 +292,9 @@ class VideoGenerationService : Service() {
             ?.takeIf { it.isNotBlank() }
             ?.let { ScriptSourceMode.fromRaw(it) }
         val directScriptOverride = intent.getStringExtra(EXTRA_DIRECT_SCRIPT).orEmpty()
+        val ttsProviderOverride = intent.getStringExtra(EXTRA_TTS_PROVIDER_OVERRIDE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { TtsProviderType.fromRaw(it) }
         val effectiveTopic = topic.ifBlank {
             if (directScriptOverride.isNotBlank()) {
                 DirectStoryboardParser.deriveTopicTitle(directScriptOverride)
@@ -235,7 +322,8 @@ class VideoGenerationService : Service() {
                 directScriptOverride = directScriptOverride,
                 voiceIdCatOverride = voiceIdCat,
                 aspectRatio = aspectRatio,
-                niche = niche
+                niche = niche,
+                ttsProviderOverride = ttsProviderOverride
             )
         )
     }
@@ -243,25 +331,77 @@ class VideoGenerationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                userCancelled = true
+                fgsTimedOut = false
+                pendingResumeCheckpoint = null
+                latestCheckpoint = null
                 synchronized(queueLock) {
                     renderQueue.clear()
                     totalBatchCount = 0
                     completedBatchCount = 0
                 }
-                activeJob?.cancel()
+                activeJob?.cancel(CancellationException("Kinansela ng user ang pag-render."))
+                RenderCheckpointManager.clearCheckpoint(RenderCheckpointManager.getCheckpointDir(applicationContext))
+                runCatching {
+                    DeterministicVideoExporter.cleanupTemporaryCacheBuffers(
+                        cacheDir = cacheDir,
+                        activeWorkDir = null,
+                        deleteBatchJsonOlderThanMs = 0L
+                    )
+                }
+                DiagnosticLogBuffer.record("CANCEL", "Render cancelled by user.")
                 PipelineProgressBus.update {
                     it.copy(
                         isRunning = false,
                         step = PipelineStep.IDLE,
-                        statusMessage = "Render cancelled by user",
+                        statusMessage = "Kinansela ang pag-render.",
+                        errorMessage = null,
                         queuedBatchCount = 0,
                         currentBatchIndex = 0,
-                        totalBatchCount = 0
+                        totalBatchCount = 0,
+                        canResume = false
                     )
                 }
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_RESUME -> {
+                userCancelled = false
+                fgsTimedOut = false
+                val cpDir = RenderCheckpointManager.getCheckpointDir(applicationContext)
+                val cp = RenderCheckpointManager.loadValidCheckpoint(cpDir)
+                val item = cp?.let { deserializeBatchItemsFromJson(it.batchItemJson).firstOrNull() }
+                if (cp == null || item == null) {
+                    val msg = "Walang valid checkpoint na puwedeng i-resume. Mag-start ulit ng bagong render."
+                    DiagnosticLogBuffer.record("RESUME", msg, isError = true)
+                    PipelineProgressBus.update { cur ->
+                        cur.copy(
+                            step = PipelineStep.ERROR,
+                            statusMessage = msg,
+                            errorMessage = msg,
+                            isRunning = false,
+                            canResume = false
+                        )
+                    }
+                    stopForegroundCompat()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                synchronized(queueLock) {
+                    renderQueue.clear()
+                    renderQueue.addLast(item)
+                    totalBatchCount = 1
+                    completedBatchCount = 0
+                }
+                pendingResumeCheckpoint = cp
+                latestCheckpoint = cp
+                DiagnosticLogBuffer.record(
+                    "RESUME",
+                    "Resuming '${cp.title}' from frame ${cp.lastRenderedFrameIndex + 1}/${cp.totalFrames}"
+                )
+                activeJob?.cancel()
+                startQueueForegroundAndRun()
             }
             ACTION_ENQUEUE -> {
                 val incoming = extractBatchItemsFromIntent(intent)
@@ -293,6 +433,9 @@ class VideoGenerationService : Service() {
                     )
                 }
                 if (shouldStartLoop) {
+                    userCancelled = false
+                    fgsTimedOut = false
+                    pendingResumeCheckpoint = null
                     startQueueForegroundAndRun()
                 }
             }
@@ -302,6 +445,12 @@ class VideoGenerationService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                userCancelled = false
+                fgsTimedOut = false
+                pendingResumeCheckpoint = null
+                latestCheckpoint = null
+                RenderCheckpointManager.clearCheckpoint(RenderCheckpointManager.getCheckpointDir(applicationContext))
+                DiagnosticLogBuffer.clear()
                 synchronized(queueLock) {
                     renderQueue.clear()
                     incoming.take(MAX_BATCH_QUEUE_SIZE).forEach { renderQueue.addLast(it) }
@@ -336,20 +485,27 @@ class VideoGenerationService : Service() {
     private suspend fun processRenderQueue() {
         var lastSuccessResult: com.example.render.ExportResult? = null
         var lastFailureMessage: String? = null
+        var lastCanResume = false
+        var pendingFallbackPrompt: TtsFallbackPrompt? = null
         try {
             while (true) {
                 val nextItem: RenderBatchItem?
+                val remainingSnapshot: List<RenderBatchItem>
                 val batchIdx: Int
                 val batchTotal: Int
                 val remainingCount: Int
                 synchronized(queueLock) {
                     nextItem = renderQueue.removeFirstOrNull()
-                    remainingCount = renderQueue.size
+                    remainingSnapshot = renderQueue.toList()
+                    remainingCount = remainingSnapshot.size
                     batchIdx = completedBatchCount + 1
                     batchTotal = maxOf(totalBatchCount, completedBatchCount + (if (nextItem != null) 1 else 0) + remainingCount)
                     totalBatchCount = batchTotal
                 }
                 if (nextItem == null) break
+
+                val resumeCp = pendingResumeCheckpoint
+                pendingResumeCheckpoint = null
 
                 PipelineProgressBus.update { cur ->
                     cur.copy(
@@ -357,7 +513,10 @@ class VideoGenerationService : Service() {
                         currentBatchIndex = batchIdx,
                         totalBatchCount = batchTotal,
                         queuedBatchCount = remainingCount,
-                        completedBatchCount = completedBatchCount
+                        completedBatchCount = completedBatchCount,
+                        fallbackPrompt = null,
+                        canResume = false,
+                        warnings = if (resumeCp != null) cur.warnings else emptyList()
                     )
                 }
 
@@ -373,12 +532,17 @@ class VideoGenerationService : Service() {
                     importedClipUris = nextItem.importedClipUris,
                     scriptSourceModeOverride = nextItem.scriptSourceModeOverride,
                     directScriptOverride = nextItem.directScriptOverride,
+                    ttsProviderOverride = nextItem.ttsProviderOverride,
+                    batchItemForRetry = nextItem,
+                    remainingBatchItems = remainingSnapshot,
                     batchIndex = batchIdx,
-                    batchTotal = batchTotal
+                    batchTotal = batchTotal,
+                    resumeCheckpoint = resumeCp
                 )
 
                 if (itemOutcome.exportResult != null) {
                     lastSuccessResult = itemOutcome.exportResult
+                    lastCanResume = false
                     synchronized(queueLock) {
                         completedBatchCount++
                     }
@@ -389,22 +553,46 @@ class VideoGenerationService : Service() {
                             completedBatchCount = doneNow,
                             queuedBatchCount = remNow,
                             outputVideoUri = itemOutcome.exportResult.mediaStoreUri,
-                            outputDisplayName = itemOutcome.exportResult.displayName
+                            outputDisplayName = itemOutcome.exportResult.displayName,
+                            canResume = false
                         )
                     }
                 } else {
                     lastFailureMessage = itemOutcome.errorMessage
+                    lastCanResume = itemOutcome.canResume
+                    if (itemOutcome.fallbackPrompt != null) {
+                        pendingFallbackPrompt = itemOutcome.fallbackPrompt
+                        synchronized(queueLock) {
+                            renderQueue.clear()
+                        }
+                        break
+                    }
                 }
             }
 
             val totalDone = completedBatchCount
             val finalTotal = totalBatchCount.coerceAtLeast(totalDone)
-            if (lastSuccessResult != null) {
+            if (pendingFallbackPrompt != null) {
+                val errMsg = lastFailureMessage ?: "Voice synthesis failed"
+                PipelineProgressBus.update { cur ->
+                    cur.copy(
+                        step = PipelineStep.ERROR,
+                        statusMessage = errMsg,
+                        errorMessage = errMsg,
+                        isRunning = false,
+                        queuedBatchCount = 0,
+                        fallbackPrompt = pendingFallbackPrompt,
+                        canResume = lastCanResume
+                    )
+                }
+                updateNotification(errMsg, 0)
+            } else if (lastSuccessResult != null) {
                 val finalMsg = if (finalTotal > 1) {
                     "Batch finished: $totalDone/$finalTotal video(s) saved to Movies/ToonForgeTagalog!"
                 } else {
                     "Saved ${lastSuccessResult.displayName} to Movies/ToonForgeTagalog!"
                 }
+                DiagnosticLogBuffer.record("COMPLETED", finalMsg)
                 PipelineProgressBus.update { cur ->
                     cur.copy(
                         step = PipelineStep.COMPLETED,
@@ -418,30 +606,61 @@ class VideoGenerationService : Service() {
                         queuedBatchCount = 0,
                         currentBatchIndex = finalTotal,
                         totalBatchCount = finalTotal,
-                        completedBatchCount = totalDone
+                        completedBatchCount = totalDone,
+                        fallbackPrompt = null,
+                        canResume = false
                     )
                 }
                 updateNotification(finalMsg, 100)
             } else if (lastFailureMessage != null) {
+                DiagnosticLogBuffer.record("ERROR", lastFailureMessage, isError = true)
                 PipelineProgressBus.update { cur ->
                     cur.copy(
                         step = PipelineStep.ERROR,
                         statusMessage = "Failed: $lastFailureMessage",
                         errorMessage = lastFailureMessage,
                         isRunning = false,
-                        queuedBatchCount = 0
+                        queuedBatchCount = 0,
+                        fallbackPrompt = null,
+                        canResume = lastCanResume
                     )
                 }
                 updateNotification("Render failed: $lastFailureMessage", 0)
             }
         } catch (ce: CancellationException) {
-            PipelineProgressBus.update { cur ->
-                cur.copy(
-                    step = PipelineStep.IDLE,
-                    statusMessage = "Render cancelled",
-                    isRunning = false,
-                    queuedBatchCount = 0
+            if (fgsTimedOut && !userCancelled) {
+                val cp = RenderCheckpointManager.loadValidCheckpoint(
+                    RenderCheckpointManager.getCheckpointDir(applicationContext)
                 )
+                val msg = if (cp != null) {
+                    "Nag-timeout ang Android background service. Na-save ang checkpoint (${cp.lastRenderedFrameIndex + 1}/${cp.totalFrames} frames) — pindutin ang Resume para ituloy."
+                } else {
+                    "Nag-timeout ang Android background service habang nagre-render."
+                }
+                PipelineProgressBus.update { cur ->
+                    cur.copy(
+                        step = PipelineStep.ERROR,
+                        statusMessage = msg,
+                        errorMessage = msg,
+                        isRunning = false,
+                        queuedBatchCount = 0,
+                        fallbackPrompt = null,
+                        canResume = (cp != null)
+                    )
+                }
+                updateNotification(msg, 0)
+            } else {
+                PipelineProgressBus.update { cur ->
+                    cur.copy(
+                        step = PipelineStep.IDLE,
+                        statusMessage = "Kinansela ang pag-render.",
+                        errorMessage = null,
+                        isRunning = false,
+                        queuedBatchCount = 0,
+                        fallbackPrompt = null,
+                        canResume = false
+                    )
+                }
             }
             throw ce
         } finally {
@@ -452,7 +671,9 @@ class VideoGenerationService : Service() {
 
     private data class SingleRenderOutcome(
         val exportResult: com.example.render.ExportResult? = null,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val fallbackPrompt: TtsFallbackPrompt? = null,
+        val canResume: Boolean = false
     )
     private suspend fun runPipeline(
         topic: String,
@@ -466,23 +687,32 @@ class VideoGenerationService : Service() {
         importedClipUris: List<Uri>,
         scriptSourceModeOverride: ScriptSourceMode?,
         directScriptOverride: String,
+        ttsProviderOverride: TtsProviderType? = null,
+        batchItemForRetry: RenderBatchItem? = null,
+        remainingBatchItems: List<RenderBatchItem> = emptyList(),
         batchIndex: Int = 1,
-        batchTotal: Int = 1
+        batchTotal: Int = 1,
+        resumeCheckpoint: RenderCheckpoint? = null
     ): SingleRenderOutcome {
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         val wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "ToonForge::VideoRenderWakeLock"
-        )
+        ).apply { setReferenceCounted(false) }
         wakeLock.acquire(15 * 60 * 1000L) // 15-minute safety ceiling
 
         val tempWorkDir = File(cacheDir, "toonforge_work_${System.currentTimeMillis()}").apply {
             mkdirs()
         }
+        val checkpointDir = RenderCheckpointManager.getCheckpointDir(applicationContext)
         val renderBackdrops = mutableListOf<Bitmap>()
         var customSprites: Map<ActorRole, Bitmap> = emptyMap()
         var externalClipFrameSource: ExternalClipFrameSource? = null
         var webViewFrameRenderer: WebViewFrameRenderer? = null
+        var activeSceneNumber = 0
+        var activeFrameTimeSec = 0.0
+        var sceneStartMsList: List<Double> = emptyList()
+        var sceneEndMsList: List<Double> = emptyList()
 
         try {
             val settingsStore = SettingsDataStore(applicationContext)
@@ -492,33 +722,25 @@ class VideoGenerationService : Service() {
                 .ifBlank { settings.effectiveVoiceId }
             val effectiveSecondaryVoiceId = ElevenLabsClient.cleanCredential(voiceIdCatOverride)
                 .ifBlank { settings.effectiveSecondaryVoiceId }
-            val videoWidth = aspectRatio.width
-            val videoHeight = aspectRatio.height
-            val missingCreds = buildList {
-                if (effectiveDirectScript.isBlank()) {
-                    add("Direct Script / Storyboard")
-                }
-                if (settings.elevenLabsKeys.none { ElevenLabsClient.cleanCredential(it.key).isNotEmpty() }) {
-                    add("ElevenLabs API Key")
-                }
-                if (effectiveVoiceId.isBlank()) add("ElevenLabs Voice ID")
-            }
-            if (missingCreds.isNotEmpty()) {
-                val errMsg = if (missingCreds.contains("Direct Script / Storyboard")) {
-                    "Direct Script input is empty. Paste JSON, HTML/SVG, or plain script in the Studio tab."
-                } else {
-                    "Missing required credentials (${missingCreds.joinToString(", ")}). Please configure them in API & Settings."
-                }
+            val activeProviderType = ttsProviderOverride ?: settings.ttsProvider
+            val requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: settings.videoQuality.bitrateBps)
+                .coerceAtLeast(2_000_000)
+            val activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: settings.captionStyle
+            val videoWidth = resumeCheckpoint?.videoWidth ?: aspectRatio.width
+            val videoHeight = resumeCheckpoint?.videoHeight ?: aspectRatio.height
+            if (effectiveDirectScript.isBlank()) {
+                val errMsg = "Walang laman ang Direct Script. Mag-paste muna ng JSON o HTML/SVG storyboard sa Studio tab."
                 if (batchTotal <= 1) {
                     PipelineProgressBus.update { cur ->
                         cur.copy(
                             step = PipelineStep.ERROR,
                             statusMessage = errMsg,
                             errorMessage = errMsg,
-                            isRunning = false
+                            isRunning = false,
+                            fallbackPrompt = null
                         )
                     }
-                    updateNotification("Setup required: configure Studio / API & Settings", 0)
+                    updateNotification("Setup required: paste storyboard script", 0)
                 }
                 return SingleRenderOutcome(errorMessage = errMsg)
             }
@@ -535,20 +757,67 @@ class VideoGenerationService : Service() {
                 providerInfo: String? = null
             ) {
                 val prefixedMsg = "$batchPrefix$message"
+                DiagnosticLogBuffer.record(step.label, prefixedMsg, sceneNumber = sceneIdx.takeIf { it > 0 })
                 PipelineProgressBus.update { cur ->
                     cur.copy(
                         step = step,
                         stepProgress = stepProgress.coerceIn(0f, 1f),
                         overallProgress = overall.coerceIn(0f, 1f),
                         statusMessage = prefixedMsg,
-                        currentSceneIndex = sceneIdx,
+                        currentSceneIndex = if (sceneIdx > 0) sceneIdx else cur.currentSceneIndex,
                         sceneCount = if (sceneCount > 0) sceneCount else cur.sceneCount,
                         providerInfo = providerInfo ?: cur.providerInfo,
                         errorMessage = null,
-                        isRunning = true
+                        isRunning = true,
+                        fallbackPrompt = null
                     )
                 }
                 updateNotification(prefixedMsg, (overall * 100).toInt().coerceIn(0, 100))
+            }
+
+            fun appendWarning(warningMsg: String) {
+                DiagnosticLogBuffer.record("WARNING", warningMsg)
+                PipelineProgressBus.update { cur ->
+                    val updated = if (cur.warnings.contains(warningMsg)) cur.warnings else (cur.warnings + warningMsg)
+                    cur.copy(warnings = updated)
+                }
+            }
+
+            fun buildFallbackPrompt(
+                failedSceneNumber: Int,
+                totalScenes: Int,
+                reason: String,
+                preferPhoneFirst: Boolean = false
+            ): TtsFallbackPrompt {
+                val retryItem = batchItemForRetry ?: RenderBatchItem(
+                    topic = topic,
+                    style = style,
+                    durationSec = durationSec,
+                    voiceIdOverride = voiceIdOverride,
+                    productionMode = productionMode,
+                    importedClipUris = importedClipUris,
+                    scriptSourceModeOverride = scriptSourceModeOverride,
+                    directScriptOverride = effectiveDirectScript,
+                    voiceIdCatOverride = voiceIdCatOverride,
+                    aspectRatio = aspectRatio,
+                    niche = niche,
+                    ttsProviderOverride = activeProviderType,
+                    videoBitrateOverride = requestedVideoBitrate,
+                    captionStyleOverride = activeCaptionStyle
+                )
+                val alts = TtsProviderType.entries.filter { it != activeProviderType }.let { list ->
+                    if (preferPhoneFirst) {
+                        list.sortedBy { if (it == TtsProviderType.PHONE_VOICE) 0 else 1 }
+                    } else list
+                }
+                return TtsFallbackPrompt(
+                    failedProvider = activeProviderType,
+                    failedSceneNumber = failedSceneNumber,
+                    totalScenes = totalScenes,
+                    reason = reason,
+                    availableAlternatives = alts,
+                    batchItemsJson = serializeBatchItemsToJson(listOf(retryItem) + remainingBatchItems)
+                )
             }
 
             // STEP 1: PARSE DIRECT SCRIPT (JSON / HTML / SVG / Plain Text)
@@ -565,80 +834,253 @@ class VideoGenerationService : Service() {
                 0.20f,
                 "Script ready (${scenes.size} scenes) via ${parsedScript.providerLabel}",
                 sceneCount = scenes.size,
-                providerInfo = parsedScript.providerLabel
+                providerInfo = "${parsedScript.providerLabel} • ${activeProviderType.displayName}"
             )
 
-            // STEP 2: ELEVENLABS TTS + SAMPLE-ACCURATE PCM STITCHING
-            val ttsClient = ElevenLabsClient(applicationContext)
-            val pcmPerScene = mutableListOf<ByteArray>()
-            val timingsPerScene = mutableListOf<List<WordTiming>>()
-
-            scenes.forEachIndexed { idx, scene ->
-                currentCoroutineContext().ensureActive()
-                val frac = (idx + 1).toFloat() / scenes.size.toFloat()
-                publish(
-                    PipelineStep.AUDIO,
-                    frac * 0.85f,
-                    0.20f + frac * 0.22f,
-                    "Synthesizing voiceover (${idx + 1}/${scenes.size})...",
-                    sceneIdx = idx + 1,
-                    sceneCount = scenes.size
+            // PREFLIGHT 1: STORAGE FREE SPACE CHECK (temp buffers + output MP4)
+            val estDurationSec = resumeCheckpoint?.totalDurationMs?.div(1000.0)
+                ?: scenes.sumOf { it.durationSec }.takeIf { it > 0.0 }
+                ?: durationSec.toDouble()
+            val storageEst = RenderHealthUtils.estimateRequiredStorageBytes(
+                durationSec = estDurationSec,
+                videoBitrate = resumeCheckpoint?.videoBitrate ?: requestedVideoBitrate
+            )
+            val availableCacheBytes = RenderHealthUtils.queryAvailableBytes(cacheDir)
+            if (!RenderHealthUtils.hasEnoughStorage(availableCacheBytes, storageEst.requiredBytes)) {
+                val errMsg = "Kulang ang free storage space: kailangan ng ~${RenderHealthUtils.formatMb(storageEst.requiredBytes)} (temp + output), pero ${RenderHealthUtils.formatMb(availableCacheBytes)} na lang ang natitira. Magbawas muna ng files bago mag-render."
+                DiagnosticLogBuffer.record("STORAGE", errMsg, isError = true)
+                return SingleRenderOutcome(
+                    errorMessage = errMsg,
+                    canResume = (resumeCheckpoint != null)
                 )
-
-                val sceneVoiceId = resolveSceneVoiceId(
-                    speaker = scene.speaker,
-                    voiceIdRat = effectiveVoiceId,
-                    voiceIdCat = effectiveSecondaryVoiceId
-                )
-                val synth = ttsClient.synthesizeScene(
-                    rawTagalogNarration = scene.tagalogNarration,
-                    voiceId = sceneVoiceId,
-                    keyPool = settingsStore.getSnapshot().elevenLabsKeys,
-                    tempCacheDir = tempWorkDir,
-                    customDictionary = settings.pronunciationDictionary,
-                    previousText = scenes.getOrNull(idx - 1)?.tagalogNarration,
-                    nextText = scenes.getOrNull(idx + 1)?.tagalogNarration,
-                    ttsBaseUrl = settings.effectiveTtsBaseUrl,
-                    ttsModelId = settings.effectiveTtsModelId,
-                    narrationSpeed = settings.narrationSpeed,
-                    onKeyStatusUpdate = { updatedKey ->
-                        settingsStore.updateElevenLabsKeyEntry(updatedKey)
-                    }
-                )
-                val pcm44100Mono = synth.decodedPcm44100Mono ?: AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
-                    audioBytes = synth.audioBytes,
-                    isWav = synth.isWav,
-                    tempCacheDir = tempWorkDir
-                )
-                pcmPerScene.add(pcm44100Mono)
-                timingsPerScene.add(synth.localWordTimings)
             }
 
-            val customBgmPcm = if (settings.customBgmPath.isNotBlank()) {
-                runCatching {
-                    val bgmFile = File(settings.customBgmPath)
-                    if (bgmFile.exists() && bgmFile.canRead()) {
-                        AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
-                            audioBytes = bgmFile.readBytes(),
-                            isWav = bgmFile.name.endsWith(".wav", ignoreCase = true),
+            // STEP 2: SELECTED TTS PROVIDER + AUDIO CHECKPOINTING (OR LOAD FROM CHECKPOINT)
+            val stitchedAudio: StitchedAudioTimeline = if (resumeCheckpoint != null) {
+                val audioBytes = File(checkpointDir, resumeCheckpoint.audioPcmFileName).readBytes()
+                publish(
+                    PipelineStep.AUDIO,
+                    1.0f,
+                    0.42f,
+                    "Loaded saved ${activeProviderType.displayName} audio & word timings from checkpoint (${scenes.size} scenes)...",
+                    sceneIdx = scenes.size,
+                    sceneCount = scenes.size,
+                    providerInfo = activeProviderType.displayName
+                )
+                StitchedAudioTimeline(
+                    unifiedPcm44100Mono = audioBytes,
+                    totalDurationMs = resumeCheckpoint.totalDurationMs,
+                    sceneStartMs = resumeCheckpoint.sceneStartMs,
+                    sceneEndMs = resumeCheckpoint.sceneEndMs,
+                    sceneWordTimings = resumeCheckpoint.sceneWordTimings
+                )
+            } else {
+                // PREFLIGHT 2: NETWORK CHECK FOR CLOUD/ONLINE PROVIDERS
+                if (activeProviderType == TtsProviderType.ELEVEN_LABS ||
+                    activeProviderType == TtsProviderType.EDGE_VOICE
+                ) {
+                    val netCheck = NetworkPreflightHelper.checkProviderConnectivity(
+                        context = applicationContext,
+                        providerType = activeProviderType,
+                        ttsBaseUrl = settings.effectiveTtsBaseUrl
+                    )
+                    if (!netCheck.ok) {
+                        DiagnosticLogBuffer.record("NETWORK", netCheck.reason, sceneNumber = 1, isError = true)
+                        return SingleRenderOutcome(
+                            errorMessage = netCheck.reason,
+                            fallbackPrompt = buildFallbackPrompt(
+                                failedSceneNumber = 1,
+                                totalScenes = scenes.size,
+                                reason = netCheck.reason,
+                                preferPhoneFirst = true
+                            )
+                        )
+                    }
+                }
+
+                val (primaryVoice, secondaryVoice) = when (activeProviderType) {
+                    TtsProviderType.ELEVEN_LABS -> effectiveVoiceId to effectiveSecondaryVoiceId
+                    TtsProviderType.EDGE_VOICE -> settings.effectiveEdgePrimaryVoice to settings.effectiveEdgeSecondaryVoice
+                    TtsProviderType.PHONE_VOICE -> settings.effectivePhonePrimaryVoice to settings.effectivePhoneSecondaryVoice
+                }
+                val ttsProvider: TtsProvider = when (activeProviderType) {
+                    TtsProviderType.ELEVEN_LABS -> ElevenLabsTtsProvider(
+                        client = ElevenLabsClient(applicationContext),
+                        keyPoolProvider = { settingsStore.getSnapshot().elevenLabsKeys },
+                        ttsBaseUrl = settings.effectiveTtsBaseUrl,
+                        ttsModelId = settings.effectiveTtsModelId,
+                        onKeyStatusUpdate = { updatedKey ->
+                            settingsStore.updateElevenLabsKeyEntry(updatedKey)
+                        }
+                    )
+                    TtsProviderType.EDGE_VOICE -> EdgeTtsClient()
+                    TtsProviderType.PHONE_VOICE -> PhoneTtsProvider(applicationContext)
+                }
+
+                val pcmPerScene = mutableListOf<ByteArray>()
+                val timingsPerScene = mutableListOf<List<WordTiming>>()
+
+                for ((idx, scene) in scenes.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    activeSceneNumber = idx + 1
+                    val frac = (idx + 1).toFloat() / scenes.size.toFloat()
+                    publish(
+                        PipelineStep.AUDIO,
+                        frac * 0.85f,
+                        0.20f + frac * 0.22f,
+                        "Synthesizing ${activeProviderType.displayName} voiceover (${idx + 1}/${scenes.size})...",
+                        sceneIdx = idx + 1,
+                        sceneCount = scenes.size,
+                        providerInfo = activeProviderType.displayName
+                    )
+
+                    val sceneVoiceId = resolveSceneVoiceId(
+                        speaker = scene.speaker,
+                        voiceIdRat = primaryVoice,
+                        voiceIdCat = secondaryVoice,
+                        secondarySpeakers = settings.secondarySpeakerNames
+                    )
+                    val pcm44100Mono: ByteArray
+                    val synth = try {
+                        val out = ttsProvider.synthesize(
+                            TtsSynthesisRequest(
+                                sceneText = scene.tagalogNarration,
+                                speaker = scene.speaker,
+                                previousText = scenes.getOrNull(idx - 1)?.tagalogNarration,
+                                nextText = scenes.getOrNull(idx + 1)?.tagalogNarration,
+                                speed = settings.narrationSpeed,
+                                voice = sceneVoiceId,
+                                tempDir = tempWorkDir,
+                                pronunciationDictionary = settings.pronunciationDictionary
+                            )
+                        )
+                        currentCoroutineContext().ensureActive()
+                        if (out.audioBytes.isEmpty()) {
+                            throw IOException("Walang audio bytes na ibinalik para sa Scene ${idx + 1}.")
+                        }
+                        pcm44100Mono = out.decodedPcm44100Mono ?: AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
+                            audioBytes = out.audioBytes,
+                            isWav = out.isWav,
                             tempCacheDir = tempWorkDir
                         )
-                    } else null
-                }.getOrNull()
-            } else null
+                        val validation = AudioPcmStitcher.validateScenePcm(
+                            pcm44100Mono = pcm44100Mono,
+                            sceneNumber = idx + 1
+                        )
+                        if (!validation.isValid) {
+                            throw IOException(validation.errorMessage ?: "Silent o sira ang audio ng Scene ${idx + 1}.")
+                        }
+                        out
+                    } catch (ce: CancellationException) {
+                        pcmPerScene.clear()
+                        timingsPerScene.clear()
+                        throw ce
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        pcmPerScene.clear()
+                        timingsPerScene.clear()
+                        val reason = e.message?.takeIf { it.isNotBlank() }
+                            ?: "${activeProviderType.displayName} failed on Scene ${idx + 1}"
+                        DiagnosticLogBuffer.record(
+                            "AUDIO",
+                            "${activeProviderType.displayName} failed on Scene ${idx + 1}: $reason",
+                            sceneNumber = idx + 1,
+                            isError = true
+                        )
+                        return SingleRenderOutcome(
+                            errorMessage = "${activeProviderType.displayName} failed on Scene ${idx + 1}: $reason",
+                            fallbackPrompt = buildFallbackPrompt(
+                                failedSceneNumber = idx + 1,
+                                totalScenes = scenes.size,
+                                reason = reason
+                            )
+                        )
+                    }
 
-            val stitchedAudio = AudioPcmStitcher.stitchScenes(
-                decodedPcmPerScene = pcmPerScene,
-                localTimingsPerScene = timingsPerScene,
-                narrationPerScene = scenes.map { it.tagalogNarration },
-                scenes = scenes,
-                style = style,
-                customBgmPcm44100Mono = customBgmPcm,
-                targetDurationMs = durationSec * 1000.0,
-                alwaysTriggerSceneBoundarySfx = (directCustomHtmlDoc != null),
-                loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS
-            )
-            pcmPerScene.clear() // release per-scene chunks immediately; keep unified buffer
+                    pcmPerScene.add(pcm44100Mono)
+                    timingsPerScene.add(synth.localWordTimings)
+                }
+
+                val customBgmPcm = if (settings.customBgmPath.isNotBlank()) {
+                    runCatching {
+                        val bgmFile = File(settings.customBgmPath)
+                        if (bgmFile.exists() && bgmFile.canRead()) {
+                            AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
+                                audioBytes = bgmFile.readBytes(),
+                                isWav = bgmFile.name.endsWith(".wav", ignoreCase = true),
+                                tempCacheDir = tempWorkDir
+                            )
+                        } else null
+                    }.getOrNull()
+                } else null
+
+                val builtTimeline = AudioPcmStitcher.stitchScenes(
+                    decodedPcmPerScene = pcmPerScene,
+                    localTimingsPerScene = timingsPerScene,
+                    narrationPerScene = scenes.map { it.tagalogNarration },
+                    scenes = scenes,
+                    style = style,
+                    customBgmPcm44100Mono = customBgmPcm,
+                    targetDurationMs = durationSec * 1000.0,
+                    alwaysTriggerSceneBoundarySfx = (directCustomHtmlDoc != null),
+                    loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS
+                )
+                pcmPerScene.clear()
+
+                // Save durable audio + word timings checkpoint immediately
+                if (!checkpointDir.exists()) checkpointDir.mkdirs()
+                val audioPcmFile = File(checkpointDir, RenderCheckpointManager.AUDIO_PCM_FILE_NAME)
+                audioPcmFile.writeBytes(builtTimeline.unifiedPcm44100Mono)
+                val stampInit = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val slugInit = topic.lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .take(24)
+                    .ifBlank { "story" }
+                val totalFramesEst = ceil((builtTimeline.totalDurationMs / 1000.0) * DeterministicVideoExporter.VIDEO_FPS)
+                    .toInt()
+                    .coerceAtLeast(30)
+                val retryItemForCp = batchItemForRetry ?: RenderBatchItem(
+                    topic = topic,
+                    style = style,
+                    durationSec = durationSec,
+                    voiceIdOverride = voiceIdOverride,
+                    productionMode = productionMode,
+                    importedClipUris = importedClipUris,
+                    scriptSourceModeOverride = scriptSourceModeOverride,
+                    directScriptOverride = effectiveDirectScript,
+                    voiceIdCatOverride = voiceIdCatOverride,
+                    aspectRatio = aspectRatio,
+                    niche = niche,
+                    ttsProviderOverride = activeProviderType,
+                    videoBitrateOverride = requestedVideoBitrate,
+                    captionStyleOverride = activeCaptionStyle
+                )
+                val initialCp = RenderCheckpoint(
+                    title = topic,
+                    batchItemJson = serializeBatchItemsToJson(listOf(retryItemForCp)),
+                    displayName = "ToonForge_${slugInit}_$stampInit.mp4",
+                    providerName = activeProviderType.displayName,
+                    totalDurationMs = builtTimeline.totalDurationMs,
+                    totalFrames = totalFramesEst,
+                    lastRenderedFrameIndex = -1,
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    videoBitrate = requestedVideoBitrate,
+                    audioPcmFileName = RenderCheckpointManager.AUDIO_PCM_FILE_NAME,
+                    sceneStartMs = builtTimeline.sceneStartMs,
+                    sceneEndMs = builtTimeline.sceneEndMs,
+                    sceneWordTimings = builtTimeline.sceneWordTimings,
+                    completedSegments = emptyList(),
+                    pauseReason = ""
+                )
+                RenderCheckpointManager.saveCheckpoint(checkpointDir, initialCp)
+                latestCheckpoint = initialCp
+                builtTimeline
+            }
+
+            sceneStartMsList = stitchedAudio.sceneStartMs
+            sceneEndMsList = stitchedAudio.sceneEndMs
 
             // STEP 3: ART / CLIPS / BACKDROP PIPELINE
             val timelineScenes = mutableListOf<TimelineScene>()
@@ -755,13 +1197,15 @@ class VideoGenerationService : Service() {
             )
 
             // STEP 4 & 5: PUPPET RENDER + EGL14/MEDIACODEC/MEDIAMUXER
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val slug = topic.lowercase(Locale.US)
-                .replace(Regex("[^a-z0-9]+"), "_")
-                .trim('_')
-                .take(24)
-                .ifBlank { "story" }
-            val fileName = "ToonForge_${slug}_$stamp.mp4"
+            val fileName = resumeCheckpoint?.displayName?.takeIf { it.isNotBlank() } ?: run {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val slug = topic.lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .take(24)
+                    .ifBlank { "story" }
+                "ToonForge_${slug}_$stamp.mp4"
+            }
 
             val useWebViewMotionEngine = directCustomHtmlDoc != null ||
                 !(productionMode == ProductionMode.CLIP_AUTO_EDITOR && importedClipUris.isNotEmpty())
@@ -808,10 +1252,22 @@ class VideoGenerationService : Service() {
                 )
                 webViewFrameRenderer = renderer
                 { _, currentMs, targetBitmap ->
-                    renderer.renderFrameAt(currentMs / 1000.0, targetBitmap)
+                    activeFrameTimeSec = currentMs / 1000.0
+                    activeSceneNumber = RenderHealthUtils.findSceneNumberForTimeMs(
+                        currentMs = currentMs,
+                        sceneStartMs = sceneStartMsList,
+                        sceneEndMs = sceneEndMsList
+                    )
+                    renderer.renderFrameAt(activeFrameTimeSec, targetBitmap)
                 }
             } else {
                 null
+            }
+
+            val startFrameIdx = if (resumeCheckpoint != null && resumeCheckpoint.lastRenderedFrameIndex >= 0) {
+                resumeCheckpoint.lastRenderedFrameIndex + 1
+            } else {
+                0
             }
 
             val exporter = DeterministicVideoExporter(galleryRepo)
@@ -827,7 +1283,8 @@ class VideoGenerationService : Service() {
                         PipelineStep.PUPPET_RENDER,
                         pct,
                         0.64f + pct * 0.28f,
-                        msg
+                        msg,
+                        sceneIdx = activeSceneNumber
                     )
                 },
                 onMuxProgress = { msg ->
@@ -843,24 +1300,86 @@ class VideoGenerationService : Service() {
                 externalClipFrameSource = externalClipFrameSource,
                 frameBitmapProvider = frameProvider,
                 overlayCaptionsOnCustomFrames = true,
-                videoBitrate = DeterministicVideoExporter.VIDEO_BITRATE,
+                videoBitrate = resumeCheckpoint?.videoBitrate ?: requestedVideoBitrate,
                 videoWidth = videoWidth,
-                videoHeight = videoHeight
+                videoHeight = videoHeight,
+                startFrameIndex = startFrameIdx,
+                existingSegments = resumeCheckpoint?.completedSegments.orEmpty(),
+                checkpointDir = checkpointDir,
+                onSegmentCommitted = { seg, lastFrameIdx, encW, encH, encBitrate ->
+                    val baseCp = latestCheckpoint ?: return@exportToMediaStore
+                    val updatedSegs = if (baseCp.completedSegments.any { it.fileName == seg.fileName }) {
+                        baseCp.completedSegments
+                    } else {
+                        baseCp.completedSegments + seg
+                    }
+                    val updatedCp = baseCp.copy(
+                        lastRenderedFrameIndex = lastFrameIdx,
+                        videoWidth = encW,
+                        videoHeight = encH,
+                        videoBitrate = encBitrate,
+                        completedSegments = updatedSegs,
+                        savedAtMs = System.currentTimeMillis()
+                    )
+                    latestCheckpoint = updatedCp
+                    RenderCheckpointManager.saveCheckpoint(checkpointDir, updatedCp)
+                },
+                onWarning = { warning -> appendWarning(warning) },
+                sceneStartMs = sceneStartMsList,
+                sceneEndMs = sceneEndMsList,
+                captionStyle = activeCaptionStyle
             )
+
+            // Success -> delete durable checkpoint
+            latestCheckpoint = null
+            RenderCheckpointManager.clearCheckpoint(checkpointDir)
 
             PipelineProgressBus.update { cur ->
                 cur.copy(
                     generatedScenesPreview = previewScenes,
                     outputVideoUri = exportRes.mediaStoreUri,
-                    outputDisplayName = exportRes.displayName
+                    outputDisplayName = exportRes.displayName,
+                    canResume = false
                 )
             }
             return SingleRenderOutcome(exportResult = exportRes)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (wvCrash: WebViewRenderProcessGoneException) {
+            val tStr = String.format(Locale.US, "%.2f", wvCrash.timeSec.coerceAtLeast(activeFrameTimeSec))
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
+            val errMsg = "Nag-crash ang WebView renderer sa ${sceneTag}(t=${tStr}s). Na-save ang checkpoint — pindutin ang Resume para ituloy."
+            DiagnosticLogBuffer.record("WEBVIEW", "$errMsg | JS: ${wvCrash.recentErrors.joinToString("; ")}", sceneNumber = activeSceneNumber, isError = true)
+            latestCheckpoint?.let { cp ->
+                val saved = cp.copy(pauseReason = errMsg, savedAtMs = System.currentTimeMillis())
+                latestCheckpoint = saved
+                runCatching { RenderCheckpointManager.saveCheckpoint(checkpointDir, saved) }
+            }
+            return SingleRenderOutcome(errorMessage = errMsg, canResume = (latestCheckpoint != null))
+        } catch (wvJs: WebViewJsException) {
+            val tStr = String.format(Locale.US, "%.2f", wvJs.timeSec)
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
+            val errMsg = "May JavaScript error sa ${sceneTag}at t=${tStr}s: ${wvJs.jsError}"
+            DiagnosticLogBuffer.record("WEBVIEW_JS", "$errMsg | History: ${wvJs.recentErrors.joinToString("; ")}", sceneNumber = activeSceneNumber, isError = true)
+            return SingleRenderOutcome(errorMessage = errMsg, canResume = false)
+        } catch (wvTimeout: WebViewFrameTimeoutException) {
+            val tStr = String.format(Locale.US, "%.2f", wvTimeout.timeSec)
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
+            val errMsg = "Nag-timeout ang frame sa ${sceneTag}at t=${tStr}s kahit na-retry na: ${wvTimeout.message}"
+            DiagnosticLogBuffer.record("WEBVIEW_TIMEOUT", errMsg, sceneNumber = activeSceneNumber, isError = true)
+            latestCheckpoint?.let { cp ->
+                val saved = cp.copy(pauseReason = errMsg, savedAtMs = System.currentTimeMillis())
+                latestCheckpoint = saved
+                runCatching { RenderCheckpointManager.saveCheckpoint(checkpointDir, saved) }
+            }
+            return SingleRenderOutcome(errorMessage = errMsg, canResume = (latestCheckpoint != null))
         } catch (e: Exception) {
-            val msg = e.message ?: "Unexpected rendering error"
-            return SingleRenderOutcome(errorMessage = msg)
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { " (Scene $it)" } ?: ""
+            val raw = e.message ?: "Unexpected rendering error"
+            val msg = if (raw.contains("Scene", ignoreCase = true)) raw else "$raw$sceneTag"
+            DiagnosticLogBuffer.record("ERROR", msg, sceneNumber = activeSceneNumber, isError = true)
+            val hasValidCp = RenderCheckpointManager.loadValidCheckpoint(checkpointDir) != null
+            return SingleRenderOutcome(errorMessage = msg, canResume = hasValidCp)
         } finally {
             // Strict temporary file & bitmap memory hygiene
             renderBackdrops.forEach { bmp ->
@@ -871,6 +1390,11 @@ class VideoGenerationService : Service() {
                 runCatching { if (!bmp.isRecycled) bmp.recycle() }
             }
             customSprites = emptyMap()
+            runCatching {
+                webViewFrameRenderer?.getRecentJsErrors()?.forEach { jsErr ->
+                    DiagnosticLogBuffer.record("JS_LOG", jsErr)
+                }
+            }
             runCatching { webViewFrameRenderer?.close() }
             webViewFrameRenderer = null
             runCatching { externalClipFrameSource?.close() }
@@ -936,8 +1460,10 @@ class VideoGenerationService : Service() {
     }
 
     private fun updateNotification(content: String, progressPct: Int) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(content, progressPct))
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification(content, progressPct))
+        }
     }
 
     private fun stopForegroundCompat() {

@@ -750,7 +750,7 @@ fun PronunciationDictionaryCard(
             }
 
             Text(
-                text = "Applies only to ElevenLabs voice synthesis while keeping clean original spelling (e.g. Nike, WiFi, ₱, %) in video captions.",
+                text = "Applies only to voice synthesis while keeping clean original spelling (e.g. Nike, WiFi, ₱, %) in video captions.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

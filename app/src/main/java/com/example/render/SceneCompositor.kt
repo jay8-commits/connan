@@ -10,6 +10,7 @@ import android.graphics.Shader
 import com.example.art.ProceduralBackdropGenerator
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
+import com.example.model.CaptionStylePreset
 import com.example.model.CharacterPose
 import com.example.model.DynamicDiagramType
 import com.example.model.MetaphorVisual
@@ -31,7 +32,8 @@ object SceneCompositor {
         fallbackBackdropCache: MutableMap<Int, Bitmap>? = null,
         productionMode: ProductionMode = ProductionMode.FULL_AI_STORY,
         customSprites: Map<ActorRole, Bitmap> = emptyMap(),
-        externalClipFrameProvider: ((sceneIndex: Int, localTimeMs: Double) -> Bitmap?)? = null
+        externalClipFrameProvider: ((sceneIndex: Int, localTimeMs: Double) -> Bitmap?)? = null,
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
     ) {
         if (scenes.isEmpty()) {
             canvas.drawColor(Color.parseColor("#0D0F17"))
@@ -325,7 +327,8 @@ object SceneCompositor {
             style = style,
             wordTimings = active.wordTimings,
             fallbackNarration = active.scene.tagalogNarration,
-            currentMs = currentMs
+            currentMs = currentMs,
+            captionStyle = captionStyle
         )
     }
 }

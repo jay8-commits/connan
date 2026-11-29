@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture 05 - Legacy Start and End</title>
+</head>
+<body>
+  <svg id="stage" viewBox="0 0 1080 1920">
+    <rect width="1080" height="1920" fill="#090D16" />
+  </svg>
+  <script>
+    window.STORYBOARD_SCENES = [
+      {
+        "id": 1,
+        "speaker": "narrator",
+        "emotion": "neutral",
+        "narration": "Noong unang panahon, laging magkasama sa paglalakbay ang araw at buwan.",
+        "start": 0.0,
+        "end": 3.5,
+        "sfx": "SUB_BASS_IMPACT"
+      },
+      {
+        "id": 2,
+        "speaker": "rat",
+        "emotion": "curious",
+        "narration": "Bakit kaya sila naghihiwalay tuwing sumasapit ang dapithapon?",
+        "start": 3.5,
+        "end": 7.0,
+        "sfx": "WHOOSH_CUT"
+      },
+      {
+        "id": 3,
+        "speaker": "cat",
+        "emotion": "calm",
+        "narration": "Para may liwanag pa rin ang langit kahit natutulog na ang lahat.",
+        "start": 7.0,
+        "end": 11.0,
+        "sfx": "DING_SUCCESS"
+      }
+    ];
+
+    window.setSceneTimings = function(durations) { window.__timings = durations; };
+    window.setAspectRatio = function(ratio) { window.__aspectRatio = ratio; };
+    window.seekToTime = function(t) { window.__seekTime = t; };
+    window.setSceneTime = function(idx, t) { window.__sceneTime = [idx, t]; };
+    window.__toonforgeReady = true;
+  </script>
+</body>
+</html>

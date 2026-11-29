@@ -2,6 +2,7 @@ package com.example.render
 
 import android.graphics.Canvas
 import com.example.model.AnimationStyle
+import com.example.model.CaptionStylePreset
 import com.example.model.WordTiming
 
 /**
@@ -110,6 +111,7 @@ object KaraokeCaptionRenderer {
         words: List<WordTiming>,
         canvasWidthPx: Float,
         canvasHeightPx: Float,
+        fontSizeScale: Float = 1.0f,
         measureTextWidth: (text: String, fontSizePx: Float) -> Float = { text, fontPx ->
             text.length * fontPx * 0.58f
         }
@@ -127,7 +129,8 @@ object KaraokeCaptionRenderer {
 
         val minDim = minOf(canvasWidthPx, canvasHeightPx).coerceAtLeast(240f)
         val dimScale = minDim / 1080f
-        val baseFontPx = if (canvasWidthPx > canvasHeightPx) 44f * dimScale else 42f * dimScale
+        val safeFontScale = fontSizeScale.coerceIn(0.75f, 1.45f)
+        val baseFontPx = (if (canvasWidthPx > canvasHeightPx) 44f else 42f) * dimScale * safeFontScale
         val minFontPx = 16f * dimScale
 
         val joinedAll = words.joinToString(" ") { it.word }
@@ -215,7 +218,8 @@ object KaraokeCaptionRenderer {
         style: AnimationStyle,
         wordTimings: List<WordTiming>,
         fallbackNarration: String,
-        currentMs: Double
+        currentMs: Double,
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
     ) {
         WorldFxAndCaptionRenderer.drawKaraokeCaptions(
             canvas = canvas,
@@ -224,7 +228,8 @@ object KaraokeCaptionRenderer {
             style = style,
             wordTimings = wordTimings,
             fallbackNarration = fallbackNarration,
-            currentMs = currentMs
+            currentMs = currentMs,
+            captionStyle = captionStyle
         )
     }
 

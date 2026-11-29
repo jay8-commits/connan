@@ -1,0 +1,679 @@
+package com.example.ui.screens
+
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.render.PreviewTimelineHelper
+import com.example.render.WebViewFrameRenderer
+import com.example.ui.theme.ForgeAmber
+import com.example.ui.theme.ForgeCoral
+import com.example.ui.theme.ForgeCyan
+import com.example.ui.theme.ForgeMint
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioOutline
+import com.example.ui.theme.StudioOutlineSpecular
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.util.Locale
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun PreviewScreen(
+    viewModel: MainViewModel,
+    onOpenStudioTab: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val directScriptText by viewModel.directScriptText.collectAsStateWithLifecycle()
+    val aspectRatio by viewModel.aspectRatio.collectAsStateWithLifecycle()
+    val selectedStyle by viewModel.selectedStyle.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val progress by viewModel.progress.collectAsStateWithLifecycle()
+    val activeCheckpoint by viewModel.activeCheckpoint.collectAsStateWithLifecycle()
+
+    val previewPlan = remember(
+        directScriptText,
+        aspectRatio,
+        selectedStyle,
+        settings.narrationSpeed,
+        activeCheckpoint,
+        progress.generatedScenesPreview
+    ) {
+        PreviewTimelineHelper.buildPreviewTimelinePlan(
+            rawInput = directScriptText,
+            style = selectedStyle,
+            aspectRatio = aspectRatio,
+            narrationSpeed = settings.narrationSpeed,
+            checkpoint = activeCheckpoint,
+            renderedPreviewScenes = progress.generatedScenesPreview,
+            context = context
+        )
+    }
+
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentTimeSec by remember { mutableDoubleStateOf(0.0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pageLoaded by remember { mutableStateOf(false) }
+    var jsErrorBanner by remember { mutableStateOf<String?>(null) }
+    var loadedDocKey by remember { mutableStateOf<String?>(null) }
+    var lastAppliedTimingsKey by remember { mutableStateOf<String?>(null) }
+
+    fun evaluateHookScript(wv: WebView, statement: String) {
+        val wrapped = WebViewFrameRenderer.wrapStatementWithErrorCapture(statement)
+        wv.evaluateJavascript(wrapped) { raw ->
+            val decoded = WebViewFrameRenderer.decodeEvalJsResult(raw)
+            if (decoded.startsWith("ERR:")) {
+                jsErrorBanner = decoded.removePrefix("ERR:")
+            }
+        }
+    }
+
+    // Clamp time & reset playback cleanly if storyboard changes
+    LaunchedEffect(previewPlan?.totalDurationSec, previewPlan?.htmlDocument) {
+        val maxDur = previewPlan?.totalDurationSec ?: 0.0
+        if (currentTimeSec > maxDur) {
+            currentTimeSec = 0.0
+        }
+    }
+
+    // Smooth ~30fps playback advancing seekToTime while playing
+    LaunchedEffect(isPlaying, previewPlan) {
+        val plan = previewPlan ?: return@LaunchedEffect
+        if (!isPlaying) return@LaunchedEffect
+        var lastTickNs = System.nanoTime()
+        while (isActive && isPlaying) {
+            delay(33L)
+            val nowNs = System.nanoTime()
+            val dtSec = ((nowNs - lastTickNs) / 1_000_000_000.0).coerceIn(0.0, 0.12)
+            lastTickNs = nowNs
+            val next = currentTimeSec + dtSec
+            if (next >= plan.totalDurationSec) {
+                currentTimeSec = plan.totalDurationSec
+                isPlaying = false
+            } else {
+                currentTimeSec = next
+            }
+        }
+    }
+
+    // Sync scene timings whenever durations update on a loaded page
+    LaunchedEffect(pageLoaded, previewPlan?.durationsSec, previewPlan?.aspectRatioKey) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val plan = previewPlan ?: return@LaunchedEffect
+        if (!pageLoaded) return@LaunchedEffect
+        val timingsKey = "${plan.aspectRatioKey}|${plan.durationsSec.joinToString(",") { String.format(Locale.US, "%.3f", it) }}"
+        if (lastAppliedTimingsKey != timingsKey) {
+            lastAppliedTimingsKey = timingsKey
+            if (plan.episodeJson.isNotBlank()) {
+                evaluateHookScript(wv, WebViewFrameRenderer.buildLoadEpisodeJsonScript(plan.episodeJson))
+            }
+            evaluateHookScript(wv, WebViewFrameRenderer.buildSetAspectRatioScript(plan.aspectRatioKey))
+            evaluateHookScript(wv, WebViewFrameRenderer.buildSetSceneTimingsScript(plan.durationsSec))
+            evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
+        }
+    }
+
+    // Drive window.seekToTime(t) identically to WebViewFrameRenderer on every time update
+    LaunchedEffect(pageLoaded, currentTimeSec) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!pageLoaded) return@LaunchedEffect
+        evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isPlaying = false
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (previewPlan == null) {
+                EmptyPreviewCard(onOpenStudioTab = onOpenStudioTab)
+                return@Column
+            }
+
+            // Header bar with real vs estimated badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Slideshow,
+                        contentDescription = null,
+                        tint = ForgeCoral,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Storyboard Preview",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "360×640 WebView • ${previewPlan.scenes.size} scenes • ${String.format(Locale.US, "%.1f", previewPlan.totalDurationSec)}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
+                val badgeColor = if (previewPlan.usesRealAudioTimings) ForgeMint else ForgeAmber
+                Surface(
+                    color = badgeColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("preview_timing_source_badge")
+                ) {
+                    Text(
+                        text = if (previewPlan.usesRealAudioTimings) "Real Audio Timings" else "Estimated Timings",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            // 360x640 WebView Stage (scales proportionally only if device width < 360dp)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                val scaleFactor = if (maxWidth < 360.dp) (maxWidth.value / 360f).coerceIn(0.6f, 1f) else 1f
+                val containerHeight = (640f * scaleFactor).dp
+
+                Box(
+                    modifier = Modifier
+                        .width((360f * scaleFactor).dp)
+                        .height(containerHeight),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Surface(
+                        color = Color.Black,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.5.dp, StudioOutlineSpecular.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .size(width = 360.dp, height = 640.dp)
+                            .graphicsLayer {
+                                scaleX = scaleFactor
+                                scaleY = scaleFactor
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                            }
+                            .clip(RoundedCornerShape(16.dp))
+                            .testTag("preview_webview_container")
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        setBackgroundColor(AndroidColor.BLACK)
+                                        isVerticalScrollBarEnabled = false
+                                        isHorizontalScrollBarEnabled = false
+                                        overScrollMode = WebView.OVER_SCROLL_NEVER
+                                        setInitialScale(0)
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        getSettings().apply {
+                                            javaScriptEnabled = true
+                                            domStorageEnabled = false
+                                            allowFileAccess = true
+                                            allowContentAccess = false
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = true
+                                            builtInZoomControls = false
+                                            displayZoomControls = false
+                                            cacheMode = WebSettings.LOAD_NO_CACHE
+                                        }
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                                if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                    jsErrorBanner = "JS(L${cm.lineNumber()}): ${cm.message()}"
+                                                }
+                                                return super.onConsoleMessage(cm)
+                                            }
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean = true
+
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                val wv = view ?: return
+                                                val latestPlan = previewPlan
+                                                if (latestPlan.episodeJson.isNotBlank()) {
+                                                    evaluateHookScript(
+                                                        wv,
+                                                        WebViewFrameRenderer.buildLoadEpisodeJsonScript(latestPlan.episodeJson)
+                                                    )
+                                                }
+                                                evaluateHookScript(
+                                                    wv,
+                                                    WebViewFrameRenderer.buildSetAspectRatioScript(latestPlan.aspectRatioKey)
+                                                )
+                                                evaluateHookScript(
+                                                    wv,
+                                                    WebViewFrameRenderer.buildSetSceneTimingsScript(latestPlan.durationsSec)
+                                                )
+                                                evaluateHookScript(
+                                                    wv,
+                                                    WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec)
+                                                )
+                                                lastAppliedTimingsKey =
+                                                    "${latestPlan.aspectRatioKey}|${latestPlan.durationsSec.joinToString(",") { String.format(Locale.US, "%.3f", it) }}"
+                                                pageLoaded = true
+                                            }
+                                        }
+                                        webViewRef = this
+                                    }
+                                },
+                                update = { wv ->
+                                    webViewRef = wv
+                                    val newDocKey = "${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}"
+                                    if (loadedDocKey != newDocKey) {
+                                        loadedDocKey = newDocKey
+                                        pageLoaded = false
+                                        jsErrorBanner = null
+                                        lastAppliedTimingsKey = null
+                                        val prepared = WebViewFrameRenderer.prepareHtmlForWebView(previewPlan.htmlDocument)
+                                        wv.loadDataWithBaseURL(
+                                            WebViewFrameRenderer.ASSET_BASE_URL,
+                                            prepared,
+                                            "text/html",
+                                            "UTF-8",
+                                            null
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            if (!pageLoaded) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = ForgeCoral)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!jsErrorBanner.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "JS error",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = jsErrorBanner.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // Playback + Seek Controls
+            val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurfaceElevated),
+                border = BorderStroke(1.dp, StudioOutline),
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    isPlaying = false
+                                    currentTimeSec = 0.0
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("preview_restart_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay,
+                                    contentDescription = "Restart preview",
+                                    tint = TextSecondary
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    isPlaying = false
+                                    val prevIdx = ((activeScene?.sceneNumber ?: 1) - 2)
+                                        .coerceIn(0, previewPlan.scenes.lastIndex)
+                                    currentTimeSec = previewPlan.scenes[prevIdx].startSec
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("preview_prev_scene_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Previous scene",
+                                    tint = Color.White
+                                )
+                            }
+
+                            Surface(
+                                onClick = {
+                                    if (!isPlaying && currentTimeSec >= previewPlan.totalDurationSec - 0.05) {
+                                        currentTimeSec = 0.0
+                                    }
+                                    isPlaying = !isPlaying
+                                },
+                                color = ForgeCoral,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("preview_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    isPlaying = false
+                                    val nextIdx = (activeScene?.sceneNumber ?: 1)
+                                        .coerceIn(0, previewPlan.scenes.lastIndex)
+                                    currentTimeSec = previewPlan.scenes[nextIdx].startSec
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("preview_next_scene_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = "Next scene",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "${String.format(Locale.US, "%.1f", currentTimeSec)}s / ${String.format(Locale.US, "%.1f", previewPlan.totalDurationSec)}s",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = ForgeCyan,
+                            modifier = Modifier.testTag("preview_time_readout")
+                        )
+                    }
+
+                    Slider(
+                        value = currentTimeSec.toFloat().coerceIn(0f, previewPlan.totalDurationSec.toFloat()),
+                        onValueChange = { newSec ->
+                            isPlaying = false
+                            currentTimeSec = newSec.toDouble()
+                        },
+                        valueRange = 0f..previewPlan.totalDurationSec.toFloat().coerceAtLeast(0.5f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = ForgeCoral,
+                            activeTrackColor = ForgeCoral,
+                            inactiveTrackColor = StudioOutline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("preview_seek_slider")
+                    )
+                }
+            }
+
+            // Current Scene Number & Narration Card
+            if (activeScene != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                    border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.4f)),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("preview_scene_info_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = ForgeCoral.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, ForgeCoral.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = "Scene ${activeScene.sceneNumber} / ${previewPlan.scenes.size}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ForgeCoral,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("preview_scene_number_label")
+                                    )
+                                }
+                                Surface(
+                                    color = ForgeCyan.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = activeScene.speaker.uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ForgeCyan,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${String.format(Locale.US, "%.1f", activeScene.startSec)}s – ${String.format(Locale.US, "%.1f", activeScene.endSec)}s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Text(
+                            text = activeScene.narration.ifBlank { "(No narration text for this scene)" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("preview_scene_narration_text")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun EmptyPreviewCard(onOpenStudioTab: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, StudioOutline),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 24.dp)
+            .testTag("preview_empty_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ForgeCoral.copy(alpha = 0.14f))
+                    .border(1.dp, ForgeCoral.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = ForgeCoral,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Text(
+                text = "No Storyboard Loaded",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Paste an HTML/SVG storyboard or JSON script in the Studio tab first, then open Preview to scrub scenes and inspect animations.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Button(
+                onClick = onOpenStudioTab,
+                colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Go to Studio", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}

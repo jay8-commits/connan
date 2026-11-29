@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixture 06 - Punctuation and Tagalog Characters</title>
+</head>
+<body>
+  <svg id="stage" viewBox="0 0 1080 1920">
+    <rect width="1080" height="1920" fill="#18181B" />
+  </svg>
+  <script>
+    window.STORYBOARD_SCENES = [
+      {
+        "id": 1,
+        "speaker": "narrator",
+        "emotion": "dramatic",
+        "narration": "\"Huwag kang matakot,\" sabi ni Doña Elena habang nakatingin sa malawak na karagatan — tahimik ngunit malalim.",
+        "duration": 4.5,
+        "sfx": "SUB_BASS_IMPACT"
+      },
+      {
+        "id": 2,
+        "speaker": "skeptic",
+        "emotion": "questioning",
+        "narration": "It's hard to trust an old map when we don't even know where the Niño's lighthouse stands — right?",
+        "duration": 4.0,
+        "sfx": "POP_CALLOUT"
+      },
+      {
+        "id": 3,
+        "speaker": "elder",
+        "emotion": "warm",
+        "narration": "Ngunit ang tunay na gabay ng manlalayag ay ang liwanag sa loob ng puso't isipan.",
+        "duration": 3.8,
+        "sfx": "DING_SUCCESS"
+      }
+    ];
+
+    window.setSceneTimings = function(durations) { window.__timings = durations; };
+    window.setAspectRatio = function(ratio) { window.__aspectRatio = ratio; };
+    window.seekToTime = function(t) { window.__seekTime = t; };
+    window.setSceneTime = function(idx, t) { window.__sceneTime = [idx, t]; };
+    window.__toonforgeReady = true;
+  </script>
+</body>
+</html>
