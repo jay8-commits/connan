@@ -386,11 +386,23 @@ object SfxTimelineMixer {
             ?: resolvedSfxPcmByTag[ev.cue.name]?.takeIf { it.isNotEmpty() }
         return if (custom != null) {
             normalizedCache.getOrPut(normalizedTag) {
-                normalizePeakToTargetGain(custom, SCENE_SFX_TARGET_PEAK)
+                val deClicked = AudioDeClickProcessor.removeDcAndApplyCosineFades(
+                    samples = custom,
+                    sampleRate = sampleRate,
+                    fadeInMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS,
+                    fadeOutMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
+                )
+                normalizePeakToTargetGain(deClicked, SCENE_SFX_TARGET_PEAK)
             }
         } else {
             val synth = synthesizeCueByTag(normalizedTag, sampleRate = sampleRate, seed = ev.seed)
-            normalizePeakToTargetGain(synth, SCENE_SFX_TARGET_PEAK)
+            val deClicked = AudioDeClickProcessor.removeDcAndApplyCosineFadesInPlace(
+                samples = synth,
+                sampleRate = sampleRate,
+                fadeInMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS,
+                fadeOutMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
+            )
+            normalizePeakToTargetGain(deClicked, SCENE_SFX_TARGET_PEAK)
         }
     }
 
@@ -400,7 +412,13 @@ object SfxTimelineMixer {
     ): FloatArray {
         val rawAmbience = customAmbienceMono?.takeIf { it.isNotEmpty() }
             ?: synthesizeDarkAmbience(sampleRate, seed = 777)
-        return normalizePeakToTargetGain(rawAmbience, DARK_AMBIENCE_TARGET_PEAK)
+        val deClicked = AudioDeClickProcessor.removeDcAndApplyCosineFades(
+            samples = rawAmbience,
+            sampleRate = sampleRate,
+            fadeInMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS,
+            fadeOutMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
+        )
+        return normalizePeakToTargetGain(deClicked, DARK_AMBIENCE_TARGET_PEAK)
     }
 
     fun mixSfxEventsIntoBuffer(

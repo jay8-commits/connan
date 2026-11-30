@@ -1,5 +1,7 @@
 package com.example.tts
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -7,6 +9,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
@@ -216,5 +219,125 @@ object SoftKneeLimiter {
         if (peak <= KNEE_THRESHOLD_LINEAR || peak < 1e-9f) return 1.0f
         val limitedPeak = limitSample(peak)
         return (limitedPeak / peak).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Zero-click buffer conditioning:
+ *  - Subtracts mean DC offset so buffer endpoints center cleanly on zero
+ *  - Applies C1-smooth half-cosine fade-in & fade-out ramps (`0.5 * (1 - cos(PI * t))`)
+ */
+object AudioDeClickProcessor {
+    const val SCENE_DECLICK_FADE_MS = 12.0
+    const val SFX_DECLICK_FADE_MS = 12.0
+    const val MASTER_FADE_IN_MS = 15.0
+    const val MASTER_FADE_OUT_MS = 25.0
+
+    fun fadeSamplesForMs(sampleRate: Int, durationMs: Double): Int {
+        if (sampleRate <= 0 || durationMs <= 0.0) return 0
+        return ((durationMs / 1000.0) * sampleRate.toDouble()).roundToInt().coerceAtLeast(0)
+    }
+
+    fun cosineFadeInGain(indexFromStart: Int, fadeSamples: Int): Float {
+        if (fadeSamples <= 0 || indexFromStart >= fadeSamples) return 1.0f
+        if (indexFromStart <= 0 || fadeSamples == 1) return 0.0f
+        return (0.5 * (1.0 - cos((PI * indexFromStart.toDouble()) / (fadeSamples - 1).toDouble()))).toFloat()
+    }
+
+    fun cosineFadeOutGain(distanceFromEnd: Int, fadeSamples: Int): Float {
+        if (fadeSamples <= 0 || distanceFromEnd >= fadeSamples) return 1.0f
+        if (distanceFromEnd <= 0 || fadeSamples == 1) return 0.0f
+        return (0.5 * (1.0 - cos((PI * distanceFromEnd.toDouble()) / (fadeSamples - 1).toDouble()))).toFloat()
+    }
+
+    fun removeDcOffsetInPlace(samples: FloatArray) {
+        if (samples.isEmpty()) return
+        var sum = 0.0
+        for (s in samples) {
+            sum += s.toDouble()
+        }
+        val mean = sum / samples.size.toDouble()
+        if (abs(mean) < 1e-12) return
+        for (i in samples.indices) {
+            samples[i] = (samples[i].toDouble() - mean).toFloat()
+        }
+    }
+
+    fun applyCosineFadesInPlace(
+        samples: FloatArray,
+        fadeInSamples: Int,
+        fadeOutSamples: Int
+    ) {
+        val n = samples.size
+        if (n == 0) return
+        val effIn = if (n == 1) 0 else fadeInSamples.coerceIn(0, n / 2)
+        val effOut = fadeOutSamples.coerceIn(0, (n - effIn).coerceAtLeast(0))
+
+        for (i in 0 until effIn) {
+            samples[i] *= cosineFadeInGain(i, effIn)
+        }
+        for (d in 0 until effOut) {
+            val idx = n - 1 - d
+            samples[idx] *= cosineFadeOutGain(d, effOut)
+        }
+    }
+
+    fun removeDcAndApplyCosineFadesInPlace(
+        samples: FloatArray,
+        sampleRate: Int = AudioPcmStitcher.MASTER_SAMPLE_RATE,
+        fadeInMs: Double = SCENE_DECLICK_FADE_MS,
+        fadeOutMs: Double = SCENE_DECLICK_FADE_MS
+    ): FloatArray {
+        if (samples.isEmpty()) return samples
+        removeDcOffsetInPlace(samples)
+        applyCosineFadesInPlace(
+            samples = samples,
+            fadeInSamples = fadeSamplesForMs(sampleRate, fadeInMs),
+            fadeOutSamples = fadeSamplesForMs(sampleRate, fadeOutMs)
+        )
+        return samples
+    }
+
+    fun removeDcAndApplyCosineFades(
+        samples: FloatArray,
+        sampleRate: Int = AudioPcmStitcher.MASTER_SAMPLE_RATE,
+        fadeInMs: Double = SCENE_DECLICK_FADE_MS,
+        fadeOutMs: Double = SCENE_DECLICK_FADE_MS
+    ): FloatArray {
+        val copy = samples.copyOf()
+        return removeDcAndApplyCosineFadesInPlace(
+            samples = copy,
+            sampleRate = sampleRate,
+            fadeInMs = fadeInMs,
+            fadeOutMs = fadeOutMs
+        )
+    }
+
+    fun removeDcAndApplyCosineFadesPcm16Mono(
+        pcm16Bytes: ByteArray,
+        sampleRate: Int = AudioPcmStitcher.TARGET_SAMPLE_RATE,
+        fadeInMs: Double = SCENE_DECLICK_FADE_MS,
+        fadeOutMs: Double = SCENE_DECLICK_FADE_MS
+    ): ByteArray {
+        val sampleCount = pcm16Bytes.size / 2
+        if (sampleCount <= 0) return pcm16Bytes.copyOf()
+        val inShorts = ShortArray(sampleCount)
+        ByteBuffer.wrap(pcm16Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(inShorts)
+        val floats = FloatArray(sampleCount) { i -> inShorts[i] / 32768f }
+        removeDcAndApplyCosineFadesInPlace(
+            samples = floats,
+            sampleRate = sampleRate,
+            fadeInMs = fadeInMs,
+            fadeOutMs = fadeOutMs
+        )
+        val outBytes = ByteArray(sampleCount * 2)
+        val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until sampleCount) {
+            val s = (floats[i] * 32767f)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            outBuf.put(i, s.toShort())
+        }
+        return outBytes
     }
 }

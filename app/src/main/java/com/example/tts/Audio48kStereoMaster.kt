@@ -156,6 +156,12 @@ internal object Audio48kStereoMaster {
                 sampleRate = sampleRate,
                 semitones = clampedPitch
             )
+            AudioDeClickProcessor.removeDcAndApplyCosineFadesInPlace(
+                samples = pitchShifted48k,
+                sampleRate = sampleRate,
+                fadeInMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS,
+                fadeOutMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS
+            )
             val speechDurMs = (pitchShifted48k.size.toDouble() / sampleRate.toDouble()) * 1000.0
 
             val trailingSilenceMs = if (i < decodedPcmPerScene.lastIndex) {
@@ -217,7 +223,9 @@ internal object Audio48kStereoMaster {
         // 3. Prepare BGM & SFX timeline at 48 kHz
         val hasMixLayers = scenes.isNotEmpty() && contentFrames > 0L
         val customBgm48k = if (hasMixLayers && customBgmPcm44100Mono != null && customBgmPcm44100Mono.size >= 4) {
-            pcm44100MonoBytesToFloat48k(customBgmPcm44100Mono)
+            pcm44100MonoBytesToFloat48k(customBgmPcm44100Mono).also {
+                AudioDeClickProcessor.removeDcOffsetInPlace(it)
+            }
         } else {
             null
         }
@@ -280,6 +288,14 @@ internal object Audio48kStereoMaster {
         val ambienceFadeFrames = (SfxTimelineMixer.DARK_AMBIENCE_FADE_SEC * sampleRate).roundToInt().coerceAtLeast(1)
         val sfxOutFadeFrames = (0.015 * sampleRate).roundToInt().coerceAtLeast(1)
         val ambienceStereoOffset = (0.012 * sampleRate).roundToInt()
+        val masterFadeInFrames = AudioDeClickProcessor.fadeSamplesForMs(
+            sampleRate = sampleRate,
+            durationMs = AudioDeClickProcessor.MASTER_FADE_IN_MS
+        ).coerceAtMost((contentFrames / 2L).toInt())
+        val masterFadeOutFrames = AudioDeClickProcessor.fadeSamplesForMs(
+            sampleRate = sampleRate,
+            durationMs = AudioDeClickProcessor.MASTER_FADE_OUT_MS
+        ).coerceAtMost((contentFrames - masterFadeInFrames.toLong()).coerceAtLeast(0L).toInt())
 
         while (globalFrame < contentFrames) {
             val chunkFrames = minOf(BLOCK_FRAMES.toLong(), contentFrames - globalFrame).toInt()
@@ -391,12 +407,21 @@ internal object Audio48kStereoMaster {
                 }
             }
 
-            // 4e. Apply -1.0 dBFS stereo-linked soft-knee limiter & write 16-bit LE stereo PCM
+            // 4e. Apply master 15ms start / 25ms end half-cosine fades, -1.0 dBFS limiter & write 16-bit LE stereo PCM
             val byteBuf = ByteBuffer.wrap(outBytesBlock, 0, chunkFrames * channels * 2)
                 .order(ByteOrder.LITTLE_ENDIAN)
             for (k in 0 until chunkFrames) {
-                val l = leftBlock[k]
-                val r = rightBlock[k]
+                val gFrame = globalFrame + k
+                var masterEnv = 1.0f
+                if (masterFadeInFrames > 0 && gFrame < masterFadeInFrames) {
+                    masterEnv *= AudioDeClickProcessor.cosineFadeInGain(gFrame.toInt(), masterFadeInFrames)
+                }
+                val distToContentEnd = (contentFrames - 1L - gFrame).coerceAtLeast(0L)
+                if (masterFadeOutFrames > 0 && distToContentEnd < masterFadeOutFrames) {
+                    masterEnv *= AudioDeClickProcessor.cosineFadeOutGain(distToContentEnd.toInt(), masterFadeOutFrames)
+                }
+                val l = leftBlock[k] * masterEnv
+                val r = rightBlock[k] * masterEnv
                 val gain = SoftKneeLimiter.computeStereoLinkedGain(l, r)
                 val limitedL = (l * gain).coerceIn(-SoftKneeLimiter.CEILING_LINEAR, SoftKneeLimiter.CEILING_LINEAR)
                 val limitedR = (r * gain).coerceIn(-SoftKneeLimiter.CEILING_LINEAR, SoftKneeLimiter.CEILING_LINEAR)

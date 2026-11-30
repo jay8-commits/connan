@@ -8,10 +8,12 @@ import com.example.model.CameraMotion
 import com.example.model.SceneScript
 import com.example.model.StudioSettings
 import com.example.model.WorldFx
+import com.example.tts.AudioDeClickProcessor
 import com.example.tts.AudioPcmStitcher
 import com.example.tts.BiquadFilter
 import com.example.tts.ProceduralSfxCue
 import com.example.tts.RmsAutoDucker
+import com.example.tts.ScheduledSfxEvent
 import com.example.tts.SfxTimelineMixer
 import com.example.tts.SoftKneeLimiter
 import com.example.tts.SonicPitchShifter
@@ -324,5 +326,143 @@ class AudioMastering48kTest {
             darkAmbienceBedEnabled = false
         )
         assertFalse("DARK_AMBIENCE" in cuesDisabled)
+    }
+
+    @Test
+    fun `scene boundary PCM buffers and tf_sfx clips remove DC offset and end smoothly at zero amplitude`() {
+        val sr = 48000
+        val fadeSamples = AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.SCENE_DECLICK_FADE_MS)
+        assertEquals(576, fadeSamples)
+        assertEquals(720, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.MASTER_FADE_IN_MS))
+        assertEquals(1200, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.MASTER_FADE_OUT_MS))
+
+        // 1. Scene PCM buffer with large +0.35 DC offset and non-zero cosine wave endpoints
+        val rawScene = FloatArray(sr / 2) { i ->
+            (0.35 + 0.45 * kotlin.math.cos(2.0 * PI * 250.0 * i / sr.toDouble())).toFloat()
+        }
+        assertTrue("Pre-conditioned scene[0] should be non-zero", abs(rawScene.first()) > 0.5f)
+        assertTrue("Pre-conditioned scene[last] should be non-zero", abs(rawScene.last()) > 0.5f)
+
+        val conditioned = AudioDeClickProcessor.removeDcAndApplyCosineFades(rawScene, sampleRate = sr)
+        assertTrue("Start sample must be at zero amplitude (< 1e-4)", abs(conditioned.first()) < 1e-4f)
+        assertTrue("End sample must be at zero amplitude (< 1e-4)", abs(conditioned.last()) < 1e-4f)
+        // Interior mean DC offset should be removed (near 0)
+        val interiorMean = conditioned.slice(fadeSamples until conditioned.size - fadeSamples).average()
+        assertTrue("DC offset should be removed in interior (mean=$interiorMean)", abs(interiorMean) < 1e-3)
+        // Verify smooth ramp at fade edges (neighboring step delta at boundary is tiny)
+        assertTrue(abs(conditioned[1] - conditioned[0]) < 1e-3f)
+        assertTrue(abs(conditioned[conditioned.size - 1] - conditioned[conditioned.size - 2]) < 1e-3f)
+
+        // 2. Triggered tf_sfx clips (PAPER_RUSTLE, ELECTRIC_HUM, SUB_BASS_IMPACT, DARK_AMBIENCE)
+        val customWithDcBias = FloatArray(sr / 2) { i ->
+            (0.40 + 0.30 * kotlin.math.cos(2.0 * PI * 330.0 * i / sr.toDouble())).toFloat()
+        }
+        val customMap = mapOf(
+            "PAPER_RUSTLE" to customWithDcBias,
+            "ELECTRIC_HUM" to customWithDcBias,
+            "SUB_BASS_IMPACT" to customWithDcBias,
+            "DARK_AMBIENCE" to customWithDcBias
+        )
+        for (tag in listOf("PAPER_RUSTLE", "ELECTRIC_HUM", "SUB_BASS_IMPACT")) {
+            val resolvedCustom = SfxTimelineMixer.resolveNormalizedEventSamples(
+                ev = ScheduledSfxEvent(timeSec = 0.0, cue = ProceduralSfxCue.SUB_BASS_IMPACT, cueTag = tag),
+                sampleRate = sr,
+                resolvedSfxPcmByTag = customMap
+            )
+            assertTrue("$tag custom start must be < 1e-4", abs(resolvedCustom.first()) < 1e-4f)
+            assertTrue("$tag custom end must be < 1e-4", abs(resolvedCustom.last()) < 1e-4f)
+
+            val resolvedSynth = SfxTimelineMixer.resolveNormalizedEventSamples(
+                ev = ScheduledSfxEvent(timeSec = 0.0, cue = ProceduralSfxCue.SUB_BASS_IMPACT, cueTag = tag),
+                sampleRate = sr,
+                resolvedSfxPcmByTag = emptyMap()
+            )
+            assertTrue("$tag synth start must be < 1e-4", abs(resolvedSynth.first()) < 1e-4f)
+            assertTrue("$tag synth end must be < 1e-4", abs(resolvedSynth.last()) < 1e-4f)
+        }
+        val ambienceCustom = SfxTimelineMixer.prepareDarkAmbienceLoop(sampleRate = sr, customAmbienceMono = customWithDcBias)
+        assertTrue("DARK_AMBIENCE custom start must be < 1e-4", abs(ambienceCustom.first()) < 1e-4f)
+        assertTrue("DARK_AMBIENCE custom end must be < 1e-4", abs(ambienceCustom.last()) < 1e-4f)
+        val ambienceSynth = SfxTimelineMixer.prepareDarkAmbienceLoop(sampleRate = sr, customAmbienceMono = null)
+        assertTrue("DARK_AMBIENCE synth start must be < 1e-4", abs(ambienceSynth.first()) < 1e-4f)
+        assertTrue("DARK_AMBIENCE synth end must be < 1e-4", abs(ambienceSynth.last()) < 1e-4f)
+
+        // 3. End-to-end 48k stereo mastering across two scenes with DC-biased non-zero cosine edges
+        val biasedSceneBytes = ByteArray((AudioPcmStitcher.TARGET_SAMPLE_RATE * 0.5).roundToInt() * 2)
+        val shortBuf = ByteBuffer.wrap(biasedSceneBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until biasedSceneBytes.size / 2) {
+            val s = ((0.25 + 0.45 * kotlin.math.cos(2.0 * PI * 260.0 * i / AudioPcmStitcher.TARGET_SAMPLE_RATE.toDouble())) * 32767.0)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            shortBuf.put(i, s.toShort())
+        }
+        val scenes = listOf(
+            makeScene(sceneId = 1, tagalogNarration = "Scene one.", sfxCues = listOf("PAPER_RUSTLE", "SUB_BASS_IMPACT")),
+            makeScene(sceneId = 2, tagalogNarration = "Scene two.", sfxCues = listOf("ELECTRIC_HUM"))
+        )
+        val mastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(biasedSceneBytes, biasedSceneBytes),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.DARK_SUSPENSE,
+            targetDurationMs = 1800.0, // adds breathing pause between Scene 1 and Scene 2
+            resolvedSfxPcmByTag48k = customMap,
+            sceneTransitionSwooshEnabled = false,
+            darkAmbienceBedEnabled = true,
+            voicePitchSemitones = -0.85f
+        )
+
+        val totalStereoFrames = mastered.summary.totalFrames.toInt()
+        val contentFrames = mastered.summary.contentFrames.toInt()
+        val stereoShorts = ShortArray(totalStereoFrames * 2)
+        ByteBuffer.wrap(mastered.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(stereoShorts)
+
+        fun leftAt(frame: Int): Float = stereoShorts[frame * 2] / 32768f
+        fun rightAt(frame: Int): Float = stereoShorts[frame * 2 + 1] / 32768f
+
+        // Master start frame (15ms fade-in begins at exact 0)
+        assertTrue("Master start L must be < 1e-4, got ${leftAt(0)}", abs(leftAt(0)) < 1e-4f)
+        assertTrue("Master start R must be < 1e-4, got ${rightAt(0)}", abs(rightAt(0)) < 1e-4f)
+
+        // Master end of content leading into 1.5s outro silence (25ms fade-out ends at exact 0)
+        assertTrue("Content end L must be < 1e-4, got ${leftAt(contentFrames - 1)}", abs(leftAt(contentFrames - 1)) < 1e-4f)
+        assertTrue("Content end R must be < 1e-4, got ${rightAt(contentFrames - 1)}", abs(rightAt(contentFrames - 1)) < 1e-4f)
+
+        // End of 1.5s outro silence
+        assertTrue("Outro silence end L must be < 1e-4", abs(leftAt(totalStereoFrames - 1)) < 1e-4f)
+        assertTrue("Outro silence end R must be < 1e-4", abs(rightAt(totalStereoFrames - 1)) < 1e-4f)
+
+        // Boundary between Scene 1 speech+pause and Scene 2 start without BGM/SFX (with breathing pause)
+        val dryMastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(biasedSceneBytes, biasedSceneBytes),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = emptyList(),
+            targetDurationMs = 2200.0,
+            voicePitchSemitones = 0.0f
+        )
+        val dryShorts = ShortArray(dryMastered.summary.totalFrames.toInt() * 2)
+        ByteBuffer.wrap(dryMastered.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(dryShorts)
+        val scene2StartFrame = ((dryMastered.sceneStartMs[1] / 1000.0) * sr).roundToInt()
+        val scene2StartAmp = abs(dryShorts[scene2StartFrame * 2] / 32768f)
+        val preBoundaryAmp = abs(dryShorts[(scene2StartFrame - 1) * 2] / 32768f)
+        assertTrue("Scene 2 start boundary should be smooth near zero (< 1e-4), got $scene2StartAmp", scene2StartAmp < 1e-4f)
+        assertTrue("Pre-Scene-2 silence boundary should be near zero (< 1e-4), got $preBoundaryAmp", preBoundaryAmp < 1e-4f)
+
+        // Back-to-back scenes with zero breathing pause: verify no step discontinuity across scene boundary
+        val backToBack = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(biasedSceneBytes, biasedSceneBytes),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = emptyList(),
+            targetDurationMs = null,
+            voicePitchSemitones = 0.0f
+        )
+        val btbShorts = ShortArray(backToBack.summary.totalFrames.toInt() * 2)
+        ByteBuffer.wrap(backToBack.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(btbShorts)
+        val btbBoundaryFrame = ((backToBack.sceneStartMs[1] / 1000.0) * sr).roundToInt()
+        val btbJump = abs(btbShorts[btbBoundaryFrame * 2] - btbShorts[(btbBoundaryFrame - 1) * 2]) / 32768f
+        assertTrue("Back-to-back scene transition must have no step click (< 5e-3), got $btbJump", btbJump < 5e-3f)
     }
 }
