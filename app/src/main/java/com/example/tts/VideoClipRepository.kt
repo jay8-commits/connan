@@ -24,7 +24,8 @@ import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
-import kotlin.math.abs
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -90,6 +91,7 @@ class VideoClipRepository(
         const val TARGET_HEIGHT = 360
         const val JPEG_QUALITY = 80
         const val EXTRACTION_FPS = 12
+        const val MIN_EXTRACTED_FRAMES = 12
         const val MAX_DURATION_SEC = 10
         const val MAX_FRAMES = EXTRACTION_FPS * MAX_DURATION_SEC // 120 frames max
         const val MAX_VIDEO_DOWNLOAD_BYTES = 50L * 1024L * 1024L
@@ -97,11 +99,12 @@ class VideoClipRepository(
         const val USER_AGENT = "ToonForge/1.0"
         const val PEXELS_VIDEOS_SEARCH_ENDPOINT = "https://api.pexels.com/videos/search"
 
-        const val TF_VID_HOST = "appassets.androidplatform.net"
-        const val TF_VID_PATH_PREFIX = "/tf-vid/"
+        const val TF_VID_HOST = "tf-assets.local"
+        const val TF_VID_PATH_PREFIX = "/tf_vid/"
         const val TF_VID_URL_PREFIX = "https://$TF_VID_HOST$TF_VID_PATH_PREFIX"
 
         private const val READY_MARKER_FILE = ".ready.json"
+        private val inFlightJobs = ConcurrentHashMap<String, CompletableFuture<VideoResolveResult>>()
         private val SAFE_CLIP_HASH_REGEX = Regex("^[a-f0-9]{12,64}$")
         private val SAFE_FRAME_FILENAME_REGEX = Regex("^frame_\\d{3}\\.jpg$")
         private val STORYBOARD_SCENES_ASSIGN_REGEX = Regex(
@@ -227,7 +230,7 @@ class VideoClipRepository(
                         runCatching {
                             WebResourceResponse(
                                 "image/jpeg",
-                                null,
+                                "UTF-8",
                                 200,
                                 "OK",
                                 mapOf("Access-Control-Allow-Origin" to "*"),
@@ -261,7 +264,7 @@ class VideoClipRepository(
             return runCatching {
                 val root = JSONObject(jsonText)
                 val videos = root.optJSONArray("videos") ?: return emptyList()
-                val candidates = ArrayList<PexelsVideoFileCandidate>()
+                val indexedCandidates = ArrayList<Pair<Int, PexelsVideoFileCandidate>>()
 
                 for (i in 0 until videos.length()) {
                     val video = videos.optJSONObject(i) ?: continue
@@ -271,12 +274,13 @@ class VideoClipRepository(
                         val link = f.optString("link", "").trim()
                         if (!link.startsWith("https://", ignoreCase = true)) continue
                         val fileType = f.optString("file_type", "").trim().lowercase(Locale.US)
-                        if (fileType.isNotEmpty() && !fileType.contains("mp4")) continue
-                        val quality = f.optString("quality", "").trim().lowercase(Locale.US)
+                        if (fileType != "video/mp4") continue
                         val width = f.optInt("width", 0)
+                        if (width < 640) continue
+                        val quality = f.optString("quality", "").trim().lowercase(Locale.US)
                         val height = f.optInt("height", 0)
-                        candidates.add(
-                            PexelsVideoFileCandidate(
+                        indexedCandidates.add(
+                            i to PexelsVideoFileCandidate(
                                 url = link,
                                 quality = quality,
                                 width = width,
@@ -287,31 +291,17 @@ class VideoClipRepository(
                     }
                 }
 
-                // Prefer landscape HD (720p-1080p) over SD, avoiding 4K UHD unless necessary
-                candidates.sortedWith(
-                    compareByDescending<PexelsVideoFileCandidate> { it.width >= it.height }
-                        .thenBy { candidateTierRank(it) }
-                        .thenBy { abs((if (it.width > 0) it.width else 1280) - 1280) }
-                        .thenByDescending { it.width }
-                )
+                // Prefer videos[0], landscape orientation, sorted by width ASC so 640x360 SD or 1280x720 HD is chosen before 4K
+                indexedCandidates.sortedWith(
+                    compareBy<Pair<Int, PexelsVideoFileCandidate>> { it.first }
+                        .thenByDescending { it.second.width >= it.second.height }
+                        .thenBy { it.second.width }
+                ).map { it.second }
             }.getOrDefault(emptyList())
         }
 
         fun selectBestPexelsVideoUrl(jsonText: String): String? =
             parsePexelsVideoCandidates(jsonText).firstOrNull()?.url
-
-        private fun candidateTierRank(c: PexelsVideoFileCandidate): Int {
-            val isHd = c.quality == "hd"
-            val isSd = c.quality == "sd"
-            return when {
-                isHd && c.width in 640..1920 -> 0
-                isHd && c.width == 0 -> 1
-                isSd && (c.width >= 360 || c.width == 0) -> 2
-                isHd -> 3
-                isSd -> 4
-                else -> 5
-            }
-        }
 
         fun readCachedFrameCount(clipDir: File): Int {
             if (!clipDir.isDirectory) return 0
@@ -320,7 +310,7 @@ class VideoClipRepository(
             val count = runCatching {
                 JSONObject(readyFile.readText(Charsets.UTF_8)).optInt("frameCount", 0)
             }.getOrDefault(0)
-            if (count <= 0) return 0
+            if (count < MIN_EXTRACTED_FRAMES) return 0
             val firstFrame = File(clipDir, frameFilename(0))
             val lastFrame = File(clipDir, frameFilename(count - 1))
             if (!firstFrame.isFile || firstFrame.length() < MIN_VALID_FRAME_BYTES) return 0
@@ -447,95 +437,100 @@ class VideoClipRepository(
             retriever: MediaMetadataRetriever,
             outputClipDir: File
         ): Int {
-            if (!outputClipDir.exists()) {
-                outputClipDir.mkdirs()
-            }
-            val durationMs = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-                ?.coerceAtLeast(0L)
-                ?: 0L
-
-            val extractDurationMs = if (durationMs > 0L) {
-                minOf(durationMs, MAX_DURATION_SEC * 1000L)
-            } else {
-                1000L
-            }
-            val targetFrameCount = ((extractDurationMs / 1000.0) * EXTRACTION_FPS)
-                .toInt()
-                .coerceIn(1, MAX_FRAMES)
-
-            val targetBitmap = Bitmap.createBitmap(TARGET_WIDTH, TARGET_HEIGHT, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(targetBitmap)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-            var writtenCount = 0
-            try {
-                for (i in 0 until targetFrameCount) {
-                    val timeUs = (i.toLong() * 1_000_000L) / EXTRACTION_FPS.toLong()
-                    var srcBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        runCatching {
-                            retriever.getScaledFrameAtTime(
-                                timeUs,
-                                MediaMetadataRetriever.OPTION_CLOSEST,
-                                TARGET_WIDTH * 2,
-                                TARGET_HEIGHT * 2
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    if (srcBitmap == null) {
-                        srcBitmap = runCatching {
-                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        }.getOrNull()
-                    }
-                    if (srcBitmap == null) {
-                        srcBitmap = runCatching {
-                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        }.getOrNull()
-                    }
-                    if (srcBitmap == null) {
-                        if (writtenCount > 0) break else continue
-                    }
-
-                    try {
-                        val srcW = srcBitmap.width
-                        val srcH = srcBitmap.height
-                        if (srcW <= 0 || srcH <= 0) continue
-
-                        val scale = max(
-                            TARGET_WIDTH.toFloat() / srcW.toFloat(),
-                            TARGET_HEIGHT.toFloat() / srcH.toFloat()
-                        )
-                        val drawW = srcW * scale
-                        val drawH = srcH * scale
-                        val dx = (TARGET_WIDTH - drawW) / 2f
-                        val dy = (TARGET_HEIGHT - drawH) / 2f
-                        val dstRect = RectF(dx, dy, dx + drawW, dy + drawH)
-
-                        canvas.drawBitmap(srcBitmap, null, dstRect, paint)
-                        val outFile = File(outputClipDir, frameFilename(writtenCount))
-                        FileOutputStream(outFile).use { fos ->
-                            targetBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
-                        }
-                        if (outFile.isFile && outFile.length() >= MIN_VALID_FRAME_BYTES) {
-                            writtenCount++
-                        } else {
-                            outFile.delete()
-                        }
-                    } finally {
-                        runCatching { if (!srcBitmap.isRecycled) srcBitmap.recycle() }
-                    }
+            val writtenCount = runCatching {
+                if (!outputClipDir.exists()) {
+                    outputClipDir.mkdirs()
                 }
-            } finally {
-                runCatching { if (!targetBitmap.isRecycled) targetBitmap.recycle() }
-            }
+                val durationMs = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.coerceAtLeast(0L)
+                    ?: 0L
 
-            if (writtenCount > 0) {
+                val extractDurationMs = if (durationMs > 0L) {
+                    minOf(durationMs, MAX_DURATION_SEC * 1000L)
+                } else {
+                    1000L
+                }
+                val targetFrameCount = ((extractDurationMs / 1000.0) * EXTRACTION_FPS)
+                    .toInt()
+                    .coerceIn(1, MAX_FRAMES)
+
+                val targetBitmap = Bitmap.createBitmap(TARGET_WIDTH, TARGET_HEIGHT, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(targetBitmap)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+                var count = 0
+                try {
+                    for (i in 0 until targetFrameCount) {
+                        val timeUs = (i.toLong() * 1_000_000L) / EXTRACTION_FPS.toLong()
+                        var srcBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            runCatching {
+                                retriever.getScaledFrameAtTime(
+                                    timeUs,
+                                    MediaMetadataRetriever.OPTION_CLOSEST,
+                                    TARGET_WIDTH * 2,
+                                    TARGET_HEIGHT * 2
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (srcBitmap == null) {
+                            srcBitmap = runCatching {
+                                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                            }.getOrNull()
+                        }
+                        if (srcBitmap == null) {
+                            srcBitmap = runCatching {
+                                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }.getOrNull()
+                        }
+                        if (srcBitmap == null) {
+                            if (count > 0) break else continue
+                        }
+
+                        try {
+                            val srcW = srcBitmap.width
+                            val srcH = srcBitmap.height
+                            if (srcW <= 0 || srcH <= 0) continue
+
+                            val scale = max(
+                                TARGET_WIDTH.toFloat() / srcW.toFloat(),
+                                TARGET_HEIGHT.toFloat() / srcH.toFloat()
+                            )
+                            val drawW = srcW * scale
+                            val drawH = srcH * scale
+                            val dx = (TARGET_WIDTH - drawW) / 2f
+                            val dy = (TARGET_HEIGHT - drawH) / 2f
+                            val dstRect = RectF(dx, dy, dx + drawW, dy + drawH)
+
+                            canvas.drawBitmap(srcBitmap, null, dstRect, paint)
+                            val outFile = File(outputClipDir, frameFilename(count))
+                            FileOutputStream(outFile).use { fos ->
+                                targetBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                            }
+                            if (outFile.isFile && outFile.length() >= MIN_VALID_FRAME_BYTES) {
+                                count++
+                            } else {
+                                outFile.delete()
+                            }
+                        } finally {
+                            runCatching { if (!srcBitmap.isRecycled) srcBitmap.recycle() }
+                        }
+                    }
+                } finally {
+                    runCatching { if (!targetBitmap.isRecycled) targetBitmap.recycle() }
+                }
+                count
+            }.getOrElse { 0 }
+
+            if (writtenCount >= MIN_EXTRACTED_FRAMES) {
                 writeReadyMarker(outputClipDir, writtenCount)
+                return writtenCount
             }
-            return writtenCount
+            runCatching { outputClipDir.deleteRecursively() }
+            return 0
         }
 
         internal fun resolveOrExtractVideo(
@@ -569,13 +564,13 @@ class VideoClipRepository(
             val clipHash = computeClipHash(sourceKey)
             val clipDir = File(videoDir, clipHash)
 
-            // 1. Check cached extracted frame sequence
-            val cachedCount = readCachedFrameCount(clipDir)
-            if (cachedCount > 0) {
-                val urls = (0 until cachedCount).map { buildFrameUrl(clipHash, it) }
+            // Fast disk cache hit path
+            val fastCachedCount = readCachedFrameCount(clipDir)
+            if (fastCachedCount >= MIN_EXTRACTED_FRAMES) {
+                val urls = (0 until fastCachedCount).map { buildFrameUrl(clipHash, it) }
                 DiagnosticLogBuffer.record(
                     "TF_VID",
-                    "Cache hit for Scene ${request.sceneId}: $clipHash ($cachedCount frames @ ${EXTRACTION_FPS}fps)"
+                    "Cache hit for Scene ${request.sceneId}: $clipHash ($fastCachedCount frames @ ${EXTRACTION_FPS}fps)"
                 )
                 return VideoResolveResult(
                     sceneId = request.sceneId,
@@ -585,6 +580,88 @@ class VideoClipRepository(
                     frameUrls = urls,
                     fromCache = true
                 )
+            }
+
+            val lockKey = runCatching { clipDir.canonicalPath }.getOrElse { clipDir.absolutePath }
+            while (true) {
+                val newFuture = CompletableFuture<VideoResolveResult>()
+                val existing = inFlightJobs.putIfAbsent(lockKey, newFuture)
+                if (existing != null) {
+                    val awaited = runCatching { existing.get() }.getOrNull()
+                    if (awaited != null) {
+                        return awaited.copy(sceneId = request.sceneId)
+                    }
+                    continue
+                }
+
+                return try {
+                    val resolved = performResolveOrExtractVideo(
+                        videoDir = videoDir,
+                        clipDir = clipDir,
+                        clipHash = clipHash,
+                        cleanUri = cleanUri,
+                        cleanQuery = cleanQuery,
+                        sceneId = request.sceneId,
+                        pexelsApiKey = pexelsApiKey,
+                        httpGetText = httpGetText,
+                        httpDownloadToFile = httpDownloadToFile,
+                        mp4Extractor = mp4Extractor,
+                        uriExtractor = uriExtractor
+                    )
+                    newFuture.complete(resolved)
+                    resolved
+                } catch (t: Throwable) {
+                    val fallback = VideoResolveResult(
+                        sceneId = request.sceneId,
+                        clipHash = clipHash,
+                        source = VideoSourceType.NONE,
+                        clipDir = null,
+                        frameUrls = emptyList(),
+                        fromCache = false,
+                        errorMessage = t.message ?: t.javaClass.simpleName
+                    )
+                    newFuture.complete(fallback)
+                    fallback
+                } finally {
+                    inFlightJobs.remove(lockKey, newFuture)
+                }
+            }
+        }
+
+        private fun performResolveOrExtractVideo(
+            videoDir: File,
+            clipDir: File,
+            clipHash: String,
+            cleanUri: String,
+            cleanQuery: String,
+            sceneId: Int,
+            pexelsApiKey: String,
+            httpGetText: (url: String, headers: Map<String, String>) -> String?,
+            httpDownloadToFile: (url: String, destFile: File) -> Unit,
+            mp4Extractor: (mp4File: File, outputClipDir: File) -> Int,
+            uriExtractor: (uriString: String, outputClipDir: File) -> Int
+        ): VideoResolveResult {
+            // Re-check disk cache under exclusive in-flight ownership
+            val cachedCount = readCachedFrameCount(clipDir)
+            if (cachedCount >= MIN_EXTRACTED_FRAMES) {
+                val urls = (0 until cachedCount).map { buildFrameUrl(clipHash, it) }
+                DiagnosticLogBuffer.record(
+                    "TF_VID",
+                    "Cache hit for Scene $sceneId: $clipHash ($cachedCount frames @ ${EXTRACTION_FPS}fps)"
+                )
+                return VideoResolveResult(
+                    sceneId = sceneId,
+                    clipHash = clipHash,
+                    source = VideoSourceType.CACHE,
+                    clipDir = clipDir,
+                    frameUrls = urls,
+                    fromCache = true
+                )
+            }
+
+            // Clean up any stale partial clip folder (< 12 valid frames)
+            if (clipDir.exists()) {
+                runCatching { clipDir.deleteRecursively() }
             }
 
             // 2. User-attached local .mp4 URI takes priority
@@ -597,14 +674,14 @@ class VideoClipRepository(
                     uriErr = err.message ?: err.javaClass.simpleName
                     0
                 }
-                if (count > 0) {
+                if (count >= MIN_EXTRACTED_FRAMES) {
                     val urls = (0 until count).map { buildFrameUrl(clipHash, it) }
                     DiagnosticLogBuffer.record(
                         "TF_VID",
-                        "Extracted $count frames (${TARGET_WIDTH}x${TARGET_HEIGHT} @ ${EXTRACTION_FPS}fps) from attached clip for Scene ${request.sceneId}"
+                        "Extracted $count frames (${TARGET_WIDTH}x${TARGET_HEIGHT} @ ${EXTRACTION_FPS}fps) from attached clip for Scene $sceneId"
                     )
                     return VideoResolveResult(
-                        sceneId = request.sceneId,
+                        sceneId = sceneId,
                         clipHash = clipHash,
                         source = VideoSourceType.LOCAL_URI,
                         clipDir = clipDir,
@@ -616,17 +693,17 @@ class VideoClipRepository(
                 if (cleanQuery.isEmpty()) {
                     DiagnosticLogBuffer.record(
                         "TF_VID",
-                        "Failed to extract attached video for Scene ${request.sceneId} ($uriErr), falling back",
+                        "Failed to extract attached video for Scene $sceneId (${uriErr ?: "extracted $count < $MIN_EXTRACTED_FRAMES frames"}), falling back",
                         isError = false
                     )
                     return VideoResolveResult(
-                        sceneId = request.sceneId,
+                        sceneId = sceneId,
                         clipHash = clipHash,
                         source = VideoSourceType.NONE,
                         clipDir = null,
                         frameUrls = emptyList(),
                         fromCache = false,
-                        errorMessage = uriErr ?: "No frames extracted from local URI"
+                        errorMessage = uriErr ?: "Insufficient frames ($count < $MIN_EXTRACTED_FRAMES) from local URI"
                     )
                 }
             }
@@ -636,10 +713,10 @@ class VideoClipRepository(
             if (cleanQuery.isEmpty() || cleanKey.isBlank()) {
                 DiagnosticLogBuffer.record(
                     "TF_VID",
-                    "No video cached for Scene ${request.sceneId} ('$cleanQuery'), using image/canvas fallback"
+                    "No video cached for Scene $sceneId ('$cleanQuery'), using image/canvas fallback"
                 )
                 return VideoResolveResult(
-                    sceneId = request.sceneId,
+                    sceneId = sceneId,
                     clipHash = clipHash,
                     source = VideoSourceType.NONE,
                     clipDir = null,
@@ -655,7 +732,7 @@ class VideoClipRepository(
                 val json = httpGetText(searchUrl, mapOf("Authorization" to cleanKey))
                     ?: error("Empty Pexels Videos API response")
                 val videoUrl = selectBestPexelsVideoUrl(json)
-                    ?: error("No landscape MP4 video matched '$cleanQuery'")
+                    ?: error("No landscape MP4 video (>=640w) matched '$cleanQuery'")
 
                 if (!clipDir.exists()) clipDir.mkdirs()
                 tempMp4 = File.createTempFile("vid_", ".mp4.tmp", videoDir)
@@ -664,18 +741,18 @@ class VideoClipRepository(
                     error("Downloaded video file is empty or too small")
                 }
 
-                val extracted = mp4Extractor(tempMp4, clipDir)
-                if (extracted <= 0) {
-                    error("MediaMetadataRetriever extracted 0 frames")
+                val extracted = runCatching { mp4Extractor(tempMp4, clipDir) }.getOrElse { 0 }
+                if (extracted < MIN_EXTRACTED_FRAMES) {
+                    error("MediaMetadataRetriever extracted $extracted frames (< $MIN_EXTRACTED_FRAMES required)")
                 }
 
                 val urls = (0 until extracted).map { buildFrameUrl(clipHash, it) }
                 DiagnosticLogBuffer.record(
                     "TF_VID",
-                    "Cached Pexels video for Scene ${request.sceneId}: $extracted frames @ ${EXTRACTION_FPS}fps ('$cleanQuery')"
+                    "Cached Pexels video for Scene $sceneId: $extracted frames @ ${EXTRACTION_FPS}fps ('$cleanQuery')"
                 )
                 VideoResolveResult(
-                    sceneId = request.sceneId,
+                    sceneId = sceneId,
                     clipHash = clipHash,
                     source = VideoSourceType.PEXELS,
                     clipDir = clipDir,
@@ -687,10 +764,10 @@ class VideoClipRepository(
                 val reason = e.message ?: e.javaClass.simpleName
                 DiagnosticLogBuffer.record(
                     "TF_VID",
-                    "No video cached for Scene ${request.sceneId} ('$cleanQuery'), using image/canvas fallback ($reason)"
+                    "No video cached for Scene $sceneId ('$cleanQuery'), using image/canvas fallback ($reason)"
                 )
                 VideoResolveResult(
-                    sceneId = request.sceneId,
+                    sceneId = sceneId,
                     clipHash = clipHash,
                     source = VideoSourceType.NONE,
                     clipDir = null,

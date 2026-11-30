@@ -7,6 +7,7 @@ import com.example.render.WebViewFrameRenderer
 import com.example.service.DiagnosticLogBuffer
 import com.example.tts.ImageAssetRepository
 import com.example.tts.ImageSourceType
+import com.example.tts.TfImgUrlMatch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +17,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ImageAssetRepositoryTest {
 
@@ -277,5 +282,64 @@ class ImageAssetRepositoryTest {
         assertTrue(prepared.contains("img.decode"))
         assertTrue(prepared.contains("window.drawTfHeroImage="))
         assertTrue(prepared.contains("data:image/jpeg;base64,"))
+
+        val virtualImgUrl = ImageAssetRepository.buildImageUrl("radar_station_1234abcd.jpg")
+        assertEquals("https://tf-assets.local/tf_img/radar_station_1234abcd.jpg", virtualImgUrl)
+        assertTrue(ImageAssetRepository.parseTfImgRequestUrl(virtualImgUrl) is TfImgUrlMatch.Valid)
+        assertTrue(ImageAssetRepository.parseTfImgRequestUrl("https://tf-assets.local/tf_img/../secret.jpg") is TfImgUrlMatch.Invalid)
+        assertTrue(ImageAssetRepository.parseTfImgRequestUrl("https://tf-assets.local/tf_img/foo.jpg?v=1") is TfImgUrlMatch.Invalid)
+        assertTrue(ImageAssetRepository.parseTfImgRequestUrl("https://example.com/foo.jpg") is TfImgUrlMatch.NotTfImg)
+
+        val zeroBase64Prepared = WebViewFrameRenderer.prepareHtmlForWebView(
+            htmlDocument = html,
+            safe3dTier = Safe3dTier.TIER_0_STANDARD,
+            sceneImagesDataUrls = mapOf(1 to virtualImgUrl)
+        )
+        assertTrue(zeroBase64Prepared.contains(virtualImgUrl))
+        assertFalse(zeroBase64Prepared.contains("data:image/jpeg;base64,"))
+    }
+
+    @Test
+    fun concurrentResolveOrDownloadImageDeduplicatesInFlightJobs() {
+        val imgDir = tempFolder.newFolder("tf_img_concurrent")
+        val searchCalls = AtomicInteger(0)
+        val downloadCalls = AtomicInteger(0)
+        val fakeJpeg = buildFakeJpegBytes(2400)
+        val workers = 4
+        val startGate = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(workers)
+
+        try {
+            val futures = (1..workers).map {
+                executor.submit<ImageSourceType> {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    val res = ImageAssetRepository.resolveOrDownloadImage(
+                        imgDir = imgDir,
+                        rawQuery = "foggy dockyard 1970",
+                        rawSource = "wikimedia",
+                        pexelsApiKey = "",
+                        httpGetText = { _, _ ->
+                            searchCalls.incrementAndGet()
+                            Thread.sleep(50L)
+                            """{"query":{"pages":{"1":{"title":"File:Dock.jpg","imageinfo":[{"width":1280,"height":720,"thumburl":"https://upload.wikimedia.org/dock.jpg"}]}}}}"""
+                        },
+                        httpDownloadBytes = { _ ->
+                            downloadCalls.incrementAndGet()
+                            Thread.sleep(40L)
+                            fakeJpeg
+                        },
+                        bitmapTranscoder = { it }
+                    )
+                    res.source
+                }
+            }
+            startGate.countDown()
+            val sources = futures.map { it.get(10, TimeUnit.SECONDS) }
+            assertEquals(1, searchCalls.get())
+            assertEquals(1, downloadCalls.get())
+            assertTrue(sources.all { it == ImageSourceType.WIKIMEDIA || it == ImageSourceType.CACHE })
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

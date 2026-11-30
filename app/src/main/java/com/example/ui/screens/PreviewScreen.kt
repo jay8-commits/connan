@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.data.GlbAssetRepository
+import com.example.llm.DirectStoryboardParser
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -175,19 +176,26 @@ fun PreviewScreen(
     var containerW by remember { mutableIntStateOf(0) }
     var containerH by remember { mutableIntStateOf(0) }
 
-    val previewImageRequests = remember(previewPlan?.htmlDocument, previewPlan?.parsedScenes) {
-        val plan = previewPlan ?: return@remember emptyList()
+    // Trigger media pre-resolution strictly when script content hash changes (or attached clips / API key change),
+    // never on playback ticks, activeCheckpoint, progress.generatedScenesPreview, or recompositions.
+    val scriptContentHash = remember(directScriptText) { directScriptText.trim().hashCode() }
+    val scriptMediaParsed = remember(scriptContentHash) {
+        val trimmed = directScriptText.trim()
+        if (trimmed.isEmpty()) null else DirectStoryboardParser.parse(rawInput = trimmed, style = selectedStyle)
+    }
+
+    val previewImageRequests = remember(scriptContentHash) {
+        val parsed = scriptMediaParsed ?: return@remember emptyList()
         ImageAssetRepository.extractSceneImageRequests(
-            htmlDocument = plan.htmlDocument,
-            scenes = plan.parsedScenes
+            htmlDocument = parsed.customHtmlDocument,
+            scenes = parsed.scenes
         )
     }
-    val imageRequestKey = remember(previewImageRequests, settings.effectivePexelsApiKey) {
+    val imageRequestKey = remember(scriptContentHash, previewImageRequests, settings.effectivePexelsApiKey) {
         if (previewImageRequests.isEmpty()) {
             ""
         } else {
-            previewImageRequests.joinToString("|") { "${it.sceneId}:${it.imageSource}:${it.imageQuery}" } +
-                "|${settings.effectivePexelsApiKey.hashCode()}"
+            "${scriptContentHash}|${settings.effectivePexelsApiKey.hashCode()}"
         }
     }
     var resolvedSceneImages by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
@@ -201,7 +209,7 @@ fun PreviewScreen(
             resolvedSceneImages = withContext(Dispatchers.IO) {
                 runCatching {
                     ImageAssetRepository(context.applicationContext)
-                        .prefetchSceneImagesAsBase64(
+                        .prefetchSceneImageUrls(
                             requests = previewImageRequests,
                             pexelsApiKey = settings.effectivePexelsApiKey
                         )
@@ -214,20 +222,19 @@ fun PreviewScreen(
     val attachedSceneVideoUris = remember(settings.sceneVideoClips) {
         settings.sceneVideoClips.associate { it.sceneId to it.uriString }
     }
-    val previewVideoRequests = remember(previewPlan?.htmlDocument, previewPlan?.parsedScenes, attachedSceneVideoUris) {
-        val plan = previewPlan ?: return@remember emptyList()
+    val previewVideoRequests = remember(scriptContentHash, attachedSceneVideoUris) {
+        val parsed = scriptMediaParsed ?: return@remember emptyList()
         VideoClipRepository.extractSceneVideoRequests(
-            htmlDocument = plan.htmlDocument,
-            scenes = plan.parsedScenes,
+            htmlDocument = parsed.customHtmlDocument,
+            scenes = parsed.scenes,
             attachedSceneUris = attachedSceneVideoUris
         )
     }
-    val videoRequestKey = remember(previewVideoRequests, settings.effectivePexelsApiKey) {
+    val videoRequestKey = remember(scriptContentHash, attachedSceneVideoUris, previewVideoRequests, settings.effectivePexelsApiKey) {
         if (previewVideoRequests.isEmpty()) {
             ""
         } else {
-            previewVideoRequests.joinToString("|") { "${it.sceneId}:${it.localUriString}:${it.videoQuery}" } +
-                "|${settings.effectivePexelsApiKey.hashCode()}"
+            "${scriptContentHash}|${attachedSceneVideoUris.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }.hashCode()}|${settings.effectivePexelsApiKey.hashCode()}"
         }
     }
     var resolvedSceneVideos by remember { mutableStateOf<Map<Int, SceneVideoClipManifest>>(emptyMap()) }
@@ -303,6 +310,13 @@ fun PreviewScreen(
     LaunchedEffect(asyncReadyCheckNonce, waitingForModels) {
         if (!waitingForModels) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
+        val hasGlbAssets = previewPlan?.htmlDocument?.contains(".glb", ignoreCase = true) == true
+        if (!hasGlbAssets) {
+            waitingForModels = false
+            applyInitialPreviewHooks(wv)
+            pageLoaded = true
+            return@LaunchedEffect
+        }
         val maxPolls = (WebViewFrameRenderer.ASYNC_MODEL_READY_TIMEOUT_MS /
             WebViewFrameRenderer.ASYNC_MODEL_READY_POLL_MS).toInt().coerceAtLeast(1)
         var ready = false
@@ -573,6 +587,7 @@ fun PreviewScreen(
                                                     request: WebResourceRequest?
                                                 ): WebResourceResponse? {
                                                     return GlbAssetRepository.interceptWebViewRequest(ctx, request)
+                                                        ?: ImageAssetRepository.interceptWebViewRequest(ctx, request)
                                                         ?: VideoClipRepository.interceptWebViewRequest(ctx, request)
                                                         ?: super.shouldInterceptRequest(view, request)
                                                 }
@@ -580,6 +595,13 @@ fun PreviewScreen(
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     val wv = view ?: return
                                                     if (rendererCrashed || webViewRef !== wv) return
+                                                    val hasGlbAssets = previewPlan?.htmlDocument?.contains(".glb", ignoreCase = true) == true
+                                                    if (!hasGlbAssets) {
+                                                        waitingForModels = false
+                                                        applyInitialPreviewHooks(wv)
+                                                        pageLoaded = true
+                                                        return
+                                                    }
                                                     wv.evaluateJavascript("window.__toonforgeReady === false") { raw ->
                                                         if (rendererCrashed || webViewRef !== wv) return@evaluateJavascript
                                                         if (raw == "true") {

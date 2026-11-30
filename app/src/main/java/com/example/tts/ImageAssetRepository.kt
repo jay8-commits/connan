@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import com.example.model.SceneScript
 import com.example.net.SharedHttpClients
 import com.example.service.DiagnosticLogBuffer
@@ -13,12 +15,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -54,6 +60,12 @@ data class ImageResolveResult(
     val errorMessage: String? = null
 )
 
+sealed interface TfImgUrlMatch {
+    data object NotTfImg : TfImgUrlMatch
+    data class Invalid(val rawPath: String, val reason: String) : TfImgUrlMatch
+    data class Valid(val filename: String) : TfImgUrlMatch
+}
+
 class ImageAssetRepository(
     private val context: Context,
     private val httpClient: OkHttpClient = SharedHttpClients.elevenLabsClient
@@ -61,6 +73,9 @@ class ImageAssetRepository(
 
     companion object {
         const val TF_IMG_DIR_NAME = "tf_img"
+        const val TF_IMG_HOST = "tf-assets.local"
+        const val TF_IMG_PATH_PREFIX = "/tf_img/"
+        const val TF_IMG_URL_PREFIX = "https://$TF_IMG_HOST$TF_IMG_PATH_PREFIX"
         const val TARGET_WIDTH = 1280
         const val TARGET_HEIGHT = 720
         const val JPEG_QUALITY = 85
@@ -72,6 +87,7 @@ class ImageAssetRepository(
         const val WIKIMEDIA_API_ENDPOINT = "https://commons.wikimedia.org/w/api.php"
         const val PEXELS_SEARCH_ENDPOINT = "https://api.pexels.com/v1/search"
 
+        private val inFlightJobs = ConcurrentHashMap<String, CompletableFuture<ImageResolveResult>>()
         private val SAFE_IMG_FILENAME_REGEX = Regex("^[a-z0-9_-]+\\.jpg$")
         private val STORYBOARD_SCENES_ASSIGN_REGEX = Regex(
             """(?:window\s*\.\s*)?STORYBOARD_SCENES\s*=""",
@@ -121,8 +137,45 @@ class ImageAssetRepository(
             return SAFE_IMG_FILENAME_REGEX.matches(filename)
         }
 
-        fun resolveCacheFile(imgDir: File, rawQuery: String, rawSource: String = "auto"): File? {
-            val filename = cacheFilenameForQuery(rawQuery, rawSource)
+        fun buildImageUrl(filename: String): String = "$TF_IMG_URL_PREFIX$filename"
+
+        fun parseTfImgRequestUrl(rawUrl: String?): TfImgUrlMatch {
+            val url = rawUrl?.trim().orEmpty()
+            if (url.isEmpty()) return TfImgUrlMatch.NotTfImg
+
+            val schemeSep = url.indexOf("://")
+            if (schemeSep <= 0) return TfImgUrlMatch.NotTfImg
+            val scheme = url.substring(0, schemeSep).lowercase(Locale.US)
+            if (scheme != "https") return TfImgUrlMatch.NotTfImg
+
+            val afterScheme = url.substring(schemeSep + 3)
+            val slashIdx = afterScheme.indexOf('/')
+            if (slashIdx <= 0) return TfImgUrlMatch.NotTfImg
+
+            val authority = afterScheme.substring(0, slashIdx).lowercase(Locale.US)
+            if (authority != TF_IMG_HOST) return TfImgUrlMatch.NotTfImg
+
+            val pathAndRest = afterScheme.substring(slashIdx)
+            if (!pathAndRest.startsWith(TF_IMG_PATH_PREFIX)) {
+                return TfImgUrlMatch.NotTfImg
+            }
+
+            val remainder = pathAndRest.removePrefix(TF_IMG_PATH_PREFIX)
+            if (remainder.isEmpty()) {
+                return TfImgUrlMatch.Invalid("", "Empty tf_img filename")
+            }
+            if (remainder.contains('?') || remainder.contains('#') || remainder.contains('%') ||
+                remainder.contains('/') || remainder.contains('\\')
+            ) {
+                return TfImgUrlMatch.Invalid(remainder, "Disallowed characters or path separators in tf_img URL")
+            }
+            if (!isValidImageFilename(remainder)) {
+                return TfImgUrlMatch.Invalid(remainder, "Invalid image filename '$remainder'")
+            }
+            return TfImgUrlMatch.Valid(remainder)
+        }
+
+        fun resolveImageFileByName(imgDir: File, filename: String): File? {
             if (!isValidImageFilename(filename)) return null
             return runCatching {
                 val canonicalDir = imgDir.canonicalFile
@@ -130,6 +183,58 @@ class ImageAssetRepository(
                 if (candidate.parentFile != canonicalDir) return null
                 candidate
             }.getOrNull()
+        }
+
+        fun interceptWebViewRequest(
+            context: Context,
+            request: WebResourceRequest?
+        ): WebResourceResponse? {
+            val rawUrl = request?.url?.toString()
+            return when (val match = parseTfImgRequestUrl(rawUrl)) {
+                TfImgUrlMatch.NotTfImg -> null
+                is TfImgUrlMatch.Invalid -> {
+                    DiagnosticLogBuffer.record(
+                        "TF_IMG",
+                        "Rejected invalid tf_img request '${match.rawPath}': ${match.reason}",
+                        isError = true
+                    )
+                    notFoundResponse()
+                }
+                is TfImgUrlMatch.Valid -> {
+                    val file = resolveImageFileByName(getImageDir(context), match.filename)
+                    if (!isCacheFileValid(file)) {
+                        notFoundResponse()
+                    } else {
+                        runCatching {
+                            WebResourceResponse(
+                                "image/jpeg",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                FileInputStream(file!!)
+                            )
+                        }.getOrElse {
+                            notFoundResponse()
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun notFoundResponse(): WebResourceResponse =
+            WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                404,
+                "Not Found",
+                mapOf("Access-Control-Allow-Origin" to "*"),
+                ByteArrayInputStream(ByteArray(0))
+            )
+
+        fun resolveCacheFile(imgDir: File, rawQuery: String, rawSource: String = "auto"): File? {
+            val filename = cacheFilenameForQuery(rawQuery, rawSource)
+            return resolveImageFileByName(imgDir, filename)
         }
 
         fun isCacheFileValid(file: File?): Boolean =
@@ -434,6 +539,70 @@ class ImageAssetRepository(
                 )
             }
 
+            val lockKey = runCatching { destFile.canonicalPath }.getOrElse { destFile.absolutePath }
+            while (true) {
+                val newFuture = CompletableFuture<ImageResolveResult>()
+                val existing = inFlightJobs.putIfAbsent(lockKey, newFuture)
+                if (existing != null) {
+                    val awaited = runCatching { existing.get() }.getOrNull()
+                    if (awaited != null) {
+                        return awaited
+                    }
+                    continue
+                }
+
+                return try {
+                    val resolved = performResolveOrDownloadImage(
+                        imgDir = imgDir,
+                        destFile = destFile,
+                        cleanQuery = cleanQuery,
+                        cleanSource = cleanSource,
+                        pexelsApiKey = pexelsApiKey,
+                        httpGetText = httpGetText,
+                        httpDownloadBytes = httpDownloadBytes,
+                        bitmapTranscoder = bitmapTranscoder
+                    )
+                    newFuture.complete(resolved)
+                    resolved
+                } catch (t: Throwable) {
+                    val fallback = ImageResolveResult(
+                        query = cleanQuery,
+                        source = ImageSourceType.NONE,
+                        file = null,
+                        fromCache = false,
+                        errorMessage = t.message ?: t.javaClass.simpleName
+                    )
+                    newFuture.complete(fallback)
+                    fallback
+                } finally {
+                    inFlightJobs.remove(lockKey, newFuture)
+                }
+            }
+        }
+
+        private fun performResolveOrDownloadImage(
+            imgDir: File,
+            destFile: File,
+            cleanQuery: String,
+            cleanSource: String,
+            pexelsApiKey: String,
+            httpGetText: (url: String, headers: Map<String, String>) -> String?,
+            httpDownloadBytes: (url: String) -> ByteArray?,
+            bitmapTranscoder: (ByteArray) -> ByteArray?
+        ): ImageResolveResult {
+            if (isCacheFileValid(destFile)) {
+                DiagnosticLogBuffer.record(
+                    "TF_IMG",
+                    "Cache hit: ${destFile.name} (${formatBytes(destFile.length())}) for '$cleanQuery'"
+                )
+                return ImageResolveResult(
+                    query = cleanQuery,
+                    source = ImageSourceType.CACHE,
+                    file = destFile,
+                    fromCache = true
+                )
+            }
+
             val cleanPexelsKey = pexelsApiKey.replace("\r", "").replace("\n", "").trim()
             var lastError: String? = null
 
@@ -617,7 +786,35 @@ class ImageAssetRepository(
 
     /**
      * Resolves and caches documentary/B-roll images for all requested scenes, returning
-     * `sceneId -> "data:image/jpeg;base64,..."`. Never throws on network or offline failures.
+     * `sceneId -> "https://tf-assets.local/tf_img/<filename>"` with zero Base64 bloat.
+     * Never throws on network or offline failures.
+     */
+    fun prefetchSceneImageUrls(
+        requests: List<SceneImageRequest>,
+        pexelsApiKey: String
+    ): Map<Int, String> {
+        if (requests.isEmpty()) return emptyMap()
+        val imageUrls = LinkedHashMap<Int, String>()
+
+        for (req in requests) {
+            val result = runCatching {
+                resolveOrDownloadImage(
+                    rawQuery = req.imageQuery,
+                    rawSource = req.imageSource,
+                    pexelsApiKey = pexelsApiKey
+                )
+            }.getOrNull()
+            val file = result?.file
+            if (file != null && isCacheFileValid(file) && isValidImageFilename(file.name)) {
+                imageUrls[req.sceneId] = buildImageUrl(file.name)
+            }
+        }
+        return imageUrls
+    }
+
+    /**
+     * Legacy Base64 helper retained only for unit tests/backward compatibility.
+     * Runtime rendering uses [prefetchSceneImageUrls] with `tf-assets.local`.
      */
     fun prefetchSceneImagesAsBase64(
         requests: List<SceneImageRequest>,

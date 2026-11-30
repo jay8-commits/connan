@@ -22,6 +22,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class VideoClipRepositoryTest {
 
@@ -43,7 +47,7 @@ class VideoClipRepositoryTest {
     }
 
     @Test
-    fun pexelsVideoJsonParsing_prefersLandscapeHdAndFallsBackToSd() {
+    fun pexelsVideoJsonParsing_filtersMp4WidthAtLeast640AndSortsWidthAscAvoiding4K() {
         val searchUrl = VideoClipRepository.buildPexelsVideoSearchUrl("cctv hallway night")
         assertTrue(searchUrl.startsWith("https://api.pexels.com/videos/search?"))
         assertTrue(searchUrl.contains("query=cctv+hallway+night"))
@@ -62,6 +66,20 @@ class VideoClipRepositoryTest {
                       "width": 3840,
                       "height": 2160,
                       "link": "https://videos.pexels.com/201/4k.mp4"
+                    },
+                    {
+                      "quality": "sd",
+                      "file_type": "video/mp4",
+                      "width": 320,
+                      "height": 180,
+                      "link": "https://videos.pexels.com/201/too_small.mp4"
+                    },
+                    {
+                      "quality": "sd",
+                      "file_type": "video/webm",
+                      "width": 640,
+                      "height": 360,
+                      "link": "https://videos.pexels.com/201/sd.webm"
                     },
                     {
                       "quality": "sd",
@@ -98,24 +116,31 @@ class VideoClipRepositoryTest {
         """.trimIndent()
 
         val candidates = VideoClipRepository.parsePexelsVideoCandidates(mixedJson)
-        assertEquals(4, candidates.size) // excludes http:// link
+        assertEquals(4, candidates.size) // excludes http://, width < 640, and non-mp4
         assertEquals(
-            "https://videos.pexels.com/201/landscape_720p.mp4",
+            "https://videos.pexels.com/201/sd.mp4",
             VideoClipRepository.selectBestPexelsVideoUrl(mixedJson)
         )
 
-        val sdOnlyJson = """
+        val hdAnd4kJson = """
             {
               "videos": [
                 {
                   "id": 202,
                   "video_files": [
                     {
-                      "quality": "sd",
+                      "quality": "uhd",
                       "file_type": "video/mp4",
-                      "width": 640,
-                      "height": 360,
-                      "link": "https://videos.pexels.com/202/sd_360p.mp4"
+                      "width": 3840,
+                      "height": 2160,
+                      "link": "https://videos.pexels.com/202/4k.mp4"
+                    },
+                    {
+                      "quality": "hd",
+                      "file_type": "video/mp4",
+                      "width": 1280,
+                      "height": 720,
+                      "link": "https://videos.pexels.com/202/hd_720p.mp4"
                     }
                   ]
                 }
@@ -124,8 +149,8 @@ class VideoClipRepositoryTest {
         """.trimIndent()
 
         assertEquals(
-            "https://videos.pexels.com/202/sd_360p.mp4",
-            VideoClipRepository.selectBestPexelsVideoUrl(sdOnlyJson)
+            "https://videos.pexels.com/202/hd_720p.mp4",
+            VideoClipRepository.selectBestPexelsVideoUrl(hdAnd4kJson)
         )
     }
 
@@ -156,8 +181,8 @@ class VideoClipRepositoryTest {
         assertEquals(clipHash, validMatch.clipHash)
         assertEquals("frame_005.jpg", validMatch.frameFilename)
 
-        assertTrue(VideoClipRepository.parseTfVidRequestUrl("https://appassets.androidplatform.net/tf-vid/../secret/frame_000.jpg") is TfVidUrlMatch.Invalid)
-        assertTrue(VideoClipRepository.parseTfVidRequestUrl("https://appassets.androidplatform.net/tf-vid/$clipHash/frame_000.jpg?x=1") is TfVidUrlMatch.Invalid)
+        assertTrue(VideoClipRepository.parseTfVidRequestUrl("https://tf-assets.local/tf_vid/../secret/frame_000.jpg") is TfVidUrlMatch.Invalid)
+        assertTrue(VideoClipRepository.parseTfVidRequestUrl("https://tf-assets.local/tf_vid/$clipHash/frame_000.jpg?x=1") is TfVidUrlMatch.Invalid)
         assertTrue(VideoClipRepository.parseTfVidRequestUrl("https://example.com/other.jpg") is TfVidUrlMatch.NotTfVid)
 
         val resolvedSafe = VideoClipRepository.resolveFrameFile(vidDir, clipHash, "frame_000.jpg")
@@ -166,11 +191,11 @@ class VideoClipRepositoryTest {
 
         val clipDir = File(vidDir, clipHash).apply { mkdirs() }
         val fakeJpeg = buildFakeJpegBytes(1024)
-        for (i in 0 until 6) {
+        for (i in 0 until 12) {
             File(clipDir, VideoClipRepository.frameFilename(i)).writeBytes(fakeJpeg)
         }
-        VideoClipRepository.writeReadyMarker(clipDir, 6)
-        assertEquals(6, VideoClipRepository.readCachedFrameCount(clipDir))
+        VideoClipRepository.writeReadyMarker(clipDir, 12)
+        assertEquals(12, VideoClipRepository.readCachedFrameCount(clipDir))
 
         var extractorCalled = false
         val cacheHit = VideoClipRepository.resolveOrExtractVideo(
@@ -185,12 +210,12 @@ class VideoClipRepositoryTest {
         assertFalse(extractorCalled)
         assertTrue(cacheHit.fromCache)
         assertEquals(VideoSourceType.CACHE, cacheHit.source)
-        assertEquals(6, cacheHit.frameUrls.size)
+        assertEquals(12, cacheHit.frameUrls.size)
 
         val stats = VideoClipRepository.getCacheStats(vidDir)
         assertEquals(1, stats.clipCount)
-        assertEquals(6, stats.frameFileCount)
-        assertEquals(6L * 1024L, stats.totalBytes)
+        assertEquals(12, stats.frameFileCount)
+        assertEquals(12L * 1024L, stats.totalBytes)
 
         assertEquals(1, VideoClipRepository.clearCache(vidDir))
         assertEquals(0, VideoClipRepository.getCacheStats(vidDir).clipCount)
@@ -287,7 +312,8 @@ class VideoClipRepositoryTest {
         assertTrue(prepared.contains("window.TF_VIDEO_ELEMENTS="))
         assertTrue(prepared.contains("window.drawTfHeroVideo="))
         assertTrue(prepared.contains("window.__tfPreloadSceneVideo="))
-        assertTrue(prepared.contains("https://appassets.androidplatform.net/tf-vid/0123456789abcdef/frame_000.jpg"))
+        assertTrue(prepared.contains("window.__tfReleaseOtherSceneVideos="))
+        assertTrue(prepared.contains("https://tf-assets.local/tf_vid/0123456789abcdef/frame_000.jpg"))
         assertTrue(prepared.contains("m==='cctv'"))
         assertTrue(prepared.contains("m==='noir'"))
 
@@ -306,5 +332,80 @@ class VideoClipRepositoryTest {
         val decoded = VideoGenerationService.deserializeBatchItemsFromJson(json)
         assertEquals(1, decoded.size)
         assertEquals(mapOf(2 to "content://media/external/video/99"), decoded[0].sceneVideoUris)
+    }
+
+    @Test
+    fun insufficientFramesDeletesPartialFolderAndFallsBackCleanly() {
+        val vidDir = tempFolder.newFolder("tf_vid_partial")
+        val uri = "content://media/external/video/partial_clip"
+        val clipHash = VideoClipRepository.computeClipHash("uri:$uri")
+        val clipDir = File(vidDir, clipHash)
+
+        val partialResult = VideoClipRepository.resolveOrExtractVideo(
+            videoDir = vidDir,
+            request = SceneVideoRequest(sceneId = 1, localUriString = uri),
+            pexelsApiKey = "",
+            httpGetText = { _, _ -> null },
+            httpDownloadToFile = { _, _ -> },
+            mp4Extractor = { _, _ -> 0 },
+            uriExtractor = { _, outDir ->
+                for (i in 0 until 5) {
+                    File(outDir, VideoClipRepository.frameFilename(i)).writeBytes(buildFakeJpegBytes(512))
+                }
+                5 // < MIN_EXTRACTED_FRAMES (12)
+            }
+        )
+        assertEquals(VideoSourceType.NONE, partialResult.source)
+        assertTrue(partialResult.frameUrls.isEmpty())
+        assertFalse("Partial folder must be deleted when < 12 frames extracted", clipDir.exists())
+    }
+
+    @Test
+    fun concurrentResolveOrExtractVideoDeduplicatesInFlightJobs() {
+        val vidDir = tempFolder.newFolder("tf_vid_concurrent")
+        val downloadCalls = AtomicInteger(0)
+        val extractCalls = AtomicInteger(0)
+        val workers = 4
+        val startGate = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(workers)
+
+        try {
+            val futures = (1..workers).map { idx ->
+                executor.submit<VideoSourceType> {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    val res = VideoClipRepository.resolveOrExtractVideo(
+                        videoDir = vidDir,
+                        request = SceneVideoRequest(sceneId = idx, videoQuery = "rainy neon alley"),
+                        pexelsApiKey = "px_test_concurrent",
+                        httpGetText = { _, _ ->
+                            """{"videos":[{"id":1,"video_files":[{"quality":"sd","file_type":"video/mp4","width":640,"height":360,"link":"https://videos.pexels.com/1/sd.mp4"}]}]}"""
+                        },
+                        httpDownloadToFile = { _, dest ->
+                            downloadCalls.incrementAndGet()
+                            Thread.sleep(60L)
+                            dest.writeBytes(ByteArray(2048) { 0x2A })
+                        },
+                        mp4Extractor = { _, outDir ->
+                            extractCalls.incrementAndGet()
+                            val fake = buildFakeJpegBytes(512)
+                            for (i in 0 until 12) {
+                                File(outDir, VideoClipRepository.frameFilename(i)).writeBytes(fake)
+                            }
+                            VideoClipRepository.writeReadyMarker(outDir, 12)
+                            12
+                        },
+                        uriExtractor = { _, _ -> 0 }
+                    )
+                    res.source
+                }
+            }
+            startGate.countDown()
+            val sources = futures.map { it.get(10, TimeUnit.SECONDS) }
+            assertEquals(1, downloadCalls.get())
+            assertEquals(1, extractCalls.get())
+            assertTrue(sources.all { it == VideoSourceType.PEXELS || it == VideoSourceType.CACHE })
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

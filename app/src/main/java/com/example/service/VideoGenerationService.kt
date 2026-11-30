@@ -1617,7 +1617,7 @@ class VideoGenerationService : Service() {
                     withContext(Dispatchers.IO) {
                         runCatching {
                             com.example.tts.ImageAssetRepository(applicationContext)
-                                .prefetchSceneImagesAsBase64(
+                                .prefetchSceneImageUrls(
                                     requests = imageRequests,
                                     pexelsApiKey = settings.effectivePexelsApiKey
                                 )

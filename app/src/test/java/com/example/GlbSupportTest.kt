@@ -360,6 +360,25 @@ class GlbSupportTest {
         )
         assertEquals(0, asyncTrueChecks)
         assertEquals(1, fallbackCalls)
+
+        // When no .glb assets exist, 3D model waiting/timeout is bypassed immediately even if __toonforgeReady === false
+        var noGlbFallbackCalls = 0
+        var noGlbPollCalls = 0
+        WebViewFrameRenderer.awaitReadyFlagWithEvaluator(
+            shouldAbort = { false },
+            evalIsReadyStrictlyFalse = { true },
+            evalIsReadyStrictlyTrue = {
+                noGlbPollCalls++
+                false
+            },
+            evalFallbackReady = {
+                noGlbFallbackCalls++
+                true
+            },
+            hasGlbAssets = false
+        )
+        assertEquals(0, noGlbPollCalls)
+        assertEquals(1, noGlbFallbackCalls)
     }
 
     // ---- 6. Remote .glb URL matching, deterministic caching & validation ----
