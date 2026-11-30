@@ -18,13 +18,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,9 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -126,6 +127,7 @@ fun PreviewScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
     val directScriptText by viewModel.directScriptText.collectAsStateWithLifecycle()
     val aspectRatio by viewModel.aspectRatio.collectAsStateWithLifecycle()
     val selectedStyle by viewModel.selectedStyle.collectAsStateWithLifecycle()
@@ -170,6 +172,8 @@ fun PreviewScreen(
     var jsErrorBanner by remember { mutableStateOf<String?>(null) }
     var loadedDocKey by remember { mutableStateOf<String?>(null) }
     var lastAppliedTimingsKey by remember { mutableStateOf<String?>(null) }
+    var containerW by remember { mutableIntStateOf(0) }
+    var containerH by remember { mutableIntStateOf(0) }
 
     val previewImageRequests = remember(previewPlan?.htmlDocument, previewPlan?.parsedScenes) {
         val plan = previewPlan ?: return@remember emptyList()
@@ -260,6 +264,21 @@ fun PreviewScreen(
         }
     }
 
+    fun applyPreviewViewportScale(wv: WebView, ratioKey: String) {
+        val isVertical9x16 = ratioKey != VideoAspectRatio.LANDSCAPE_16_9.ratioKey
+        val script = PreviewViewportScaler.buildViewportScaleScript(
+            isVertical9x16 = isVertical9x16,
+            containerW = containerW,
+            containerH = containerH,
+            density = density,
+            currentTimeSec = currentTimeSec
+        )
+        runCatching {
+            wv.evaluateJavascript(script, null)
+            wv.invalidate()
+        }
+    }
+
     fun applyInitialPreviewHooks(wv: WebView) {
         val latestPlan = previewPlan ?: return
         if (latestPlan.episodeJson.isNotBlank()) {
@@ -276,10 +295,7 @@ fun PreviewScreen(
             wv,
             WebViewFrameRenderer.buildSetSceneTimingsScript(latestPlan.durationsSec)
         )
-        evaluateHookScript(
-            wv,
-            WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec)
-        )
+        applyPreviewViewportScale(wv, latestPlan.aspectRatioKey)
         lastAppliedTimingsKey =
             "${latestPlan.aspectRatioKey}|${latestPlan.durationsSec.joinToString(",") { String.format(Locale.US, "%.3f", it) }}"
     }
@@ -362,8 +378,16 @@ fun PreviewScreen(
             }
             evaluateHookScript(wv, WebViewFrameRenderer.buildSetAspectRatioScript(plan.aspectRatioKey))
             evaluateHookScript(wv, WebViewFrameRenderer.buildSetSceneTimingsScript(plan.durationsSec))
-            evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
+            applyPreviewViewportScale(wv, plan.aspectRatioKey)
         }
+    }
+
+    // Recompute and apply uniform fit-to-box zoom whenever container bounds, page load, or aspect ratio changes
+    LaunchedEffect(pageLoaded, containerW, containerH, previewPlan?.aspectRatioKey) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val plan = previewPlan ?: return@LaunchedEffect
+        if (!pageLoaded || containerW <= 0 || containerH <= 0) return@LaunchedEffect
+        applyPreviewViewportScale(wv, plan.aspectRatioKey)
     }
 
     // Preload active scene's video frames on scene change
@@ -423,7 +447,7 @@ fun PreviewScreen(
 
             val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
             val isLandscapePreview = previewPlan.aspectRatioKey == VideoAspectRatio.LANDSCAPE_16_9.ratioKey
-            val stageBaseHeightDp = if (isLandscapePreview) 202.5f else 640f
+            val isVertical9x16 = !isLandscapePreview
 
             // Header bar with real vs estimated badge
             Row(
@@ -472,60 +496,59 @@ fun PreviewScreen(
                 }
             }
 
-            // WebView Stage (360x640 portrait or 360x202.5 landscape, scaled if device width < 360dp)
-            BoxWithConstraints(
+            // Dynamic Preview Stage: 16:9 fills width cleanly; 9:16 fits within 360.dp height centered
+            Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                val scaleFactor = if (maxWidth < 360.dp) (maxWidth.value / 360f).coerceIn(0.6f, 1f) else 1f
-                val containerHeight = (stageBaseHeightDp * scaleFactor).dp
-
-                Box(
-                    modifier = Modifier
-                        .width((360f * scaleFactor).dp)
-                        .height(containerHeight),
-                    contentAlignment = Alignment.TopCenter
+                val containerAspectModifier = if (isVertical9x16) {
+                    Modifier
+                        .heightIn(max = 360.dp)
+                        .aspectRatio(9f / 16f)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                }
+                Surface(
+                    color = Color.Black,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, StudioOutlineSpecular.copy(alpha = 0.75f)),
+                    modifier = containerAspectModifier
+                        .onSizeChanged { size ->
+                            containerW = size.width
+                            containerH = size.height
+                        }
+                        .clip(RoundedCornerShape(16.dp))
+                        .testTag("preview_webview_container")
                 ) {
-                    Surface(
-                        color = Color.Black,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.5.dp, StudioOutlineSpecular.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .size(width = 360.dp, height = stageBaseHeightDp.dp)
-                            .graphicsLayer {
-                                scaleX = scaleFactor
-                                scaleY = scaleFactor
-                                transformOrigin = TransformOrigin(0.5f, 0f)
-                            }
-                            .clip(RoundedCornerShape(16.dp))
-                            .testTag("preview_webview_container")
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            key(webViewReloadNonce) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        WebViewFrameRenderer.ensureSlowWholeDocumentDrawEnabled()
-                                        WebView(ctx).apply {
-                                            setBackgroundColor(AndroidColor.BLACK)
-                                            isVerticalScrollBarEnabled = false
-                                            isHorizontalScrollBarEnabled = false
-                                            overScrollMode = WebView.OVER_SCROLL_NEVER
-                                            setInitialScale(0)
-                                            layoutParams = ViewGroup.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            getSettings().apply {
-                                                javaScriptEnabled = true
-                                                domStorageEnabled = false
-                                                allowFileAccess = true
-                                                allowContentAccess = false
-                                                useWideViewPort = true
-                                                loadWithOverviewMode = true
-                                                builtInZoomControls = false
-                                                displayZoomControls = false
-                                                cacheMode = WebSettings.LOAD_NO_CACHE
-                                            }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        key(webViewReloadNonce) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebViewFrameRenderer.ensureSlowWholeDocumentDrawEnabled()
+                                    WebView(ctx).apply {
+                                        setBackgroundColor(AndroidColor.BLACK)
+                                        isVerticalScrollBarEnabled = false
+                                        isHorizontalScrollBarEnabled = false
+                                        overScrollMode = WebView.OVER_SCROLL_NEVER
+                                        setInitialScale(0)
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        getSettings().apply {
+                                            javaScriptEnabled = true
+                                            domStorageEnabled = false
+                                            allowFileAccess = true
+                                            allowContentAccess = false
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = true
+                                            setSupportZoom(false)
+                                            builtInZoomControls = false
+                                            displayZoomControls = false
+                                            cacheMode = WebSettings.LOAD_NO_CACHE
+                                        }
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                                 runCatching {
                                                     setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -715,14 +738,13 @@ fun PreviewScreen(
                                         .align(Alignment.BottomCenter)
                                         .padding(
                                             horizontal = 16.dp,
-                                            vertical = if (isLandscapePreview) 14.dp else 56.dp
+                                            vertical = if (isLandscapePreview) 14.dp else 28.dp
                                         )
                                         .testTag("preview_burned_caption_overlay")
                                 )
                             }
                         }
                     }
-                }
             }
 
             if (!jsErrorBanner.isNullOrBlank()) {
@@ -1096,3 +1118,111 @@ private fun PreviewBurnedCaptionOverlay(
         )
     }
 }
+
+internal object PreviewViewportScaler {
+    fun targetWidth(isVertical9x16: Boolean): Float = if (isVertical9x16) 1080f else 1920f
+
+    fun targetHeight(isVertical9x16: Boolean): Float = if (isVertical9x16) 1920f else 1080f
+
+    fun computeFitScale(
+        containerW: Int,
+        containerH: Int,
+        targetW: Float,
+        targetH: Float
+    ): Float {
+        if (containerW <= 0 || containerH <= 0 || targetW <= 0f || targetH <= 0f) return 1f
+        return minOf(containerW.toFloat() / targetW, containerH.toFloat() / targetH)
+    }
+
+    fun buildViewportScaleScript(
+        isVertical9x16: Boolean,
+        containerW: Int,
+        containerH: Int,
+        density: Float,
+        currentTimeSec: Double
+    ): String {
+        val targetW = targetWidth(isVertical9x16)
+        val targetH = targetHeight(isVertical9x16)
+        val fitScale = computeFitScale(containerW, containerH, targetW, targetH)
+        val safeDensity = density.coerceAtLeast(1f)
+        val ratioArg = if (isVertical9x16) "'9:16'" else "'16:9'"
+        val targetWInt = targetW.toInt()
+        val targetHInt = targetH.toInt()
+        val fitScaleStr = String.format(Locale.US, "%.6f", fitScale)
+        val densityStr = String.format(Locale.US, "%.4f", safeDensity)
+        val formattedTime = String.format(Locale.US, "%.4f", currentTimeSec.coerceAtLeast(0.0))
+
+        return """
+            (function(){
+              try {
+                if (typeof window.setAspectRatio === 'function') {
+                  window.setAspectRatio($ratioArg);
+                }
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp) {
+                  vp = document.createElement('meta');
+                  vp.setAttribute('name', 'viewport');
+                  if (document.head) document.head.appendChild(vp);
+                }
+                if (vp) {
+                  vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+                }
+                document.documentElement.style.margin = '0';
+                document.documentElement.style.padding = '0';
+                document.documentElement.style.overflow = 'hidden';
+                if (document.body) {
+                  document.body.style.margin = '0';
+                  document.body.style.padding = '0';
+                  document.body.style.overflow = 'hidden';
+                }
+                function applyScaleAndRender() {
+                  if (!document.body) return;
+                  var dpr = window.devicePixelRatio || $densityStr;
+                  var cssBoxW = $containerW > 0 ? ($containerW / dpr) : (window.innerWidth || $targetWInt);
+                  var cssBoxH = $containerH > 0 ? ($containerH / dpr) : (window.innerHeight || $targetHInt);
+                  document.body.style.zoom = '1';
+                  var contentW = Math.max(
+                    document.documentElement.scrollWidth || 0,
+                    document.body.scrollWidth || 0
+                  );
+                  var contentH = Math.max(
+                    document.documentElement.scrollHeight || 0,
+                    document.body.scrollHeight || 0
+                  );
+                  var els = document.querySelectorAll('canvas, svg');
+                  for (var i = 0; i < els.length; i++) {
+                    var r = els[i].getBoundingClientRect();
+                    if (r && r.width > contentW) contentW = r.width;
+                    if (r && r.height > contentH) contentH = r.height;
+                  }
+                  var appliedZoom = 1;
+                  if (contentW > cssBoxW * 1.02 || contentH > cssBoxH * 1.02) {
+                    var refW = Math.max(contentW, $targetWInt);
+                    var refH = Math.max(contentH, $targetHInt);
+                    appliedZoom = Math.min(cssBoxW / refW, cssBoxH / refH);
+                  } else {
+                    var requestedScale = $fitScaleStr;
+                    var cssScale = requestedScale / dpr;
+                    if (contentW >= $targetWInt * 0.9 && cssScale > 0 && cssScale < 1) {
+                      appliedZoom = cssScale;
+                    }
+                  }
+                  document.body.style.zoom = String(appliedZoom);
+                  var tNow = $formattedTime;
+                  if (typeof window.seekToTime === 'function') {
+                    window.seekToTime(tNow);
+                  }
+                  if (typeof window.render === 'function') {
+                    try { window.render(tNow); } catch(_e) {}
+                  }
+                }
+                applyScaleAndRender();
+                if (typeof requestAnimationFrame === 'function') {
+                  requestAnimationFrame(applyScaleAndRender);
+                }
+              } catch (_err) {}
+            })();
+        """.trimIndent()
+    }
+}
+
