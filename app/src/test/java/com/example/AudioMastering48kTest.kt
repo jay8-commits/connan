@@ -1,9 +1,13 @@
 package com.example
 
+import com.example.model.ActorAction
+import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.AudioMasteringPresets
+import com.example.model.CameraMotion
 import com.example.model.SceneScript
 import com.example.model.StudioSettings
+import com.example.model.WorldFx
 import com.example.tts.AudioPcmStitcher
 import com.example.tts.BiquadFilter
 import com.example.tts.ProceduralSfxCue
@@ -27,6 +31,21 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 class AudioMastering48kTest {
+
+    private fun makeScene(
+        sceneId: Int,
+        tagalogNarration: String,
+        sfxCues: List<String> = emptyList()
+    ): SceneScript = SceneScript(
+        sceneId = sceneId,
+        tagalogNarration = tagalogNarration,
+        backgroundPrompt = "Test studio scene",
+        cameraMotion = CameraMotion.STATIC,
+        actorRole = ActorRole.NARRATOR,
+        actorAction = ActorAction.TALK_BOUNCE,
+        worldFx = WorldFx.NONE,
+        sfxCues = sfxCues
+    )
 
     private fun generateMonoSineFloat(freqHz: Double, durationSec: Double, sampleRate: Int, amp: Float = 0.5f): FloatArray {
         val count = (durationSec * sampleRate).roundToInt()
@@ -201,8 +220,8 @@ class AudioMastering48kTest {
     @Test
     fun `48k stereo master produces exact 48kHz stereo PCM with 1_5s silence tail and bounded peaks`() {
         val scenes = listOf(
-            SceneScript(sceneId = 1, tagalogNarration = "Unang eksena sa dilim.", sfxCues = listOf("SUB_BASS_IMPACT")),
-            SceneScript(sceneId = 2, tagalogNarration = "Pangalawang eksena may kuryente.")
+            makeScene(sceneId = 1, tagalogNarration = "Unang eksena sa dilim.", sfxCues = listOf("SUB_BASS_IMPACT")),
+            makeScene(sceneId = 2, tagalogNarration = "Pangalawang eksena may kuryente.")
         )
         val scene1Pcm = generateMono44100Pcm16(240.0, 0.6, amp = 0.7f)
         val scene2Pcm = generateMono44100Pcm16(300.0, 0.6, amp = 0.7f)
@@ -264,9 +283,9 @@ class AudioMastering48kTest {
     @Test
     fun `scene transition swoosh and dark ambience bed toggles gate timeline events and ambience`() {
         val scenes = listOf(
-            SceneScript(sceneId = 1, tagalogNarration = "Scene one", sfxCues = listOf("DARK_AMBIENCE")),
-            SceneScript(sceneId = 2, tagalogNarration = "Scene two"),
-            SceneScript(sceneId = 3, tagalogNarration = "Scene three")
+            makeScene(sceneId = 1, tagalogNarration = "Scene one", sfxCues = listOf("DARK_AMBIENCE")),
+            makeScene(sceneId = 2, tagalogNarration = "Scene two"),
+            makeScene(sceneId = 3, tagalogNarration = "Scene three")
         )
         val starts = listOf(0.0, 2000.0, 4000.0)
         val ends = listOf(2000.0, 4000.0, 6000.0)
@@ -300,7 +319,7 @@ class AudioMastering48kTest {
         assertTrue("DARK_AMBIENCE" in cuesEnabled)
 
         val cuesDisabled = SfxTimelineMixer.collectRequiredSfxCues(
-            scenes = listOf(SceneScript(sceneId = 1, tagalogNarration = "Scene one in dilim")),
+            scenes = listOf(makeScene(sceneId = 1, tagalogNarration = "Scene one in dilim")),
             style = AnimationStyle.DARK_SUSPENSE,
             darkAmbienceBedEnabled = false
         )
