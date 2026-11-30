@@ -2,13 +2,17 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.data.GlbAssetRepository
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,7 +58,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,7 +78,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.render.PreviewTimelineHelper
+import com.example.render.Safe3dSupport
 import com.example.render.WebViewFrameRenderer
+import com.example.service.DiagnosticLogBuffer
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCyan
@@ -86,7 +94,10 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.coroutines.resume
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -102,6 +113,13 @@ fun PreviewScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val progress by viewModel.progress.collectAsStateWithLifecycle()
     val activeCheckpoint by viewModel.activeCheckpoint.collectAsStateWithLifecycle()
+    val resolved3dTier = remember(settings.safe3dMode, settings.doctor3dReport, settings.rememberedDevice3dTier) {
+        Safe3dSupport.resolveEffective3dTier(
+            mode = settings.safe3dMode,
+            doctorReport = settings.doctor3dReport,
+            rememberedDeviceTier = settings.rememberedDevice3dTier
+        )
+    }
 
     val previewPlan = remember(
         directScriptText,
@@ -126,16 +144,84 @@ fun PreviewScreen(
     var currentTimeSec by remember { mutableDoubleStateOf(0.0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
+    var waitingForModels by remember { mutableStateOf(false) }
+    var asyncReadyCheckNonce by remember { mutableIntStateOf(0) }
+    var rendererCrashed by remember { mutableStateOf(false) }
+    var webViewReloadNonce by remember { mutableIntStateOf(0) }
     var jsErrorBanner by remember { mutableStateOf<String?>(null) }
     var loadedDocKey by remember { mutableStateOf<String?>(null) }
     var lastAppliedTimingsKey by remember { mutableStateOf<String?>(null) }
 
     fun evaluateHookScript(wv: WebView, statement: String) {
+        if (rendererCrashed || webViewRef !== wv) return
         val wrapped = WebViewFrameRenderer.wrapStatementWithErrorCapture(statement)
-        wv.evaluateJavascript(wrapped) { raw ->
-            val decoded = WebViewFrameRenderer.decodeEvalJsResult(raw)
-            if (decoded.startsWith("ERR:")) {
-                jsErrorBanner = decoded.removePrefix("ERR:")
+        runCatching {
+            wv.evaluateJavascript(wrapped) { raw ->
+                val decoded = WebViewFrameRenderer.decodeEvalJsResult(raw)
+                if (decoded.startsWith("ERR:")) {
+                    jsErrorBanner = decoded.removePrefix("ERR:")
+                }
+            }
+        }
+    }
+
+    fun applyInitialPreviewHooks(wv: WebView) {
+        val latestPlan = previewPlan ?: return
+        if (latestPlan.episodeJson.isNotBlank()) {
+            evaluateHookScript(
+                wv,
+                WebViewFrameRenderer.buildLoadEpisodeJsonScript(latestPlan.episodeJson)
+            )
+        }
+        evaluateHookScript(
+            wv,
+            WebViewFrameRenderer.buildSetAspectRatioScript(latestPlan.aspectRatioKey)
+        )
+        evaluateHookScript(
+            wv,
+            WebViewFrameRenderer.buildSetSceneTimingsScript(latestPlan.durationsSec)
+        )
+        evaluateHookScript(
+            wv,
+            WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec)
+        )
+        lastAppliedTimingsKey =
+            "${latestPlan.aspectRatioKey}|${latestPlan.durationsSec.joinToString(",") { String.format(Locale.US, "%.3f", it) }}"
+    }
+
+    LaunchedEffect(asyncReadyCheckNonce, waitingForModels) {
+        if (!waitingForModels) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        val maxPolls = (WebViewFrameRenderer.ASYNC_MODEL_READY_TIMEOUT_MS /
+            WebViewFrameRenderer.ASYNC_MODEL_READY_POLL_MS).toInt().coerceAtLeast(1)
+        var ready = false
+        for (poll in 0..maxPolls) {
+            if (!isActive || rendererCrashed || webViewRef !== wv || !waitingForModels) return@LaunchedEffect
+            val isTrue = withTimeoutOrNull(800L) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    wv.evaluateJavascript("window.__toonforgeReady === true") { raw ->
+                        if (cont.isActive) cont.resume(raw == "true")
+                    }
+                }
+            } ?: false
+            if (isTrue) {
+                ready = true
+                break
+            }
+            if (poll < maxPolls) {
+                delay(WebViewFrameRenderer.ASYNC_MODEL_READY_POLL_MS)
+            }
+        }
+        waitingForModels = false
+        if (!rendererCrashed && webViewRef === wv) {
+            if (ready) {
+                DiagnosticLogBuffer.record("TF_ASSET", "Preview async 3D models ready (window.__toonforgeReady === true)")
+                applyInitialPreviewHooks(wv)
+                pageLoaded = true
+            } else {
+                DiagnosticLogBuffer.record("TF_ASSET", "Preview: ${WebViewFrameRenderer.MODEL_LOAD_TIMEOUT_MESSAGE}", isError = true)
+                jsErrorBanner = WebViewFrameRenderer.MODEL_LOAD_TIMEOUT_MESSAGE
+                pageLoaded = true
             }
         }
     }
@@ -192,14 +278,18 @@ fun PreviewScreen(
         evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(webViewReloadNonce) {
         onDispose {
             isPlaying = false
-            runCatching {
-                webViewRef?.stopLoading()
-                webViewRef?.destroy()
-            }
+            val wv = webViewRef
             webViewRef = null
+            if (wv != null) {
+                runCatching {
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.stopLoading()
+                    wv.destroy()
+                }
+            }
         }
     }
 
@@ -298,101 +388,195 @@ fun PreviewScreen(
                             .testTag("preview_webview_container")
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        setBackgroundColor(AndroidColor.BLACK)
-                                        isVerticalScrollBarEnabled = false
-                                        isHorizontalScrollBarEnabled = false
-                                        overScrollMode = WebView.OVER_SCROLL_NEVER
-                                        setInitialScale(0)
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        getSettings().apply {
-                                            javaScriptEnabled = true
-                                            domStorageEnabled = false
-                                            allowFileAccess = true
-                                            allowContentAccess = false
-                                            useWideViewPort = true
-                                            loadWithOverviewMode = true
-                                            builtInZoomControls = false
-                                            displayZoomControls = false
-                                            cacheMode = WebSettings.LOAD_NO_CACHE
-                                        }
-                                        webChromeClient = object : WebChromeClient() {
-                                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                                                if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                                    jsErrorBanner = "JS(L${cm.lineNumber()}): ${cm.message()}"
-                                                }
-                                                return super.onConsoleMessage(cm)
+                            key(webViewReloadNonce) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        WebViewFrameRenderer.ensureSlowWholeDocumentDrawEnabled()
+                                        WebView(ctx).apply {
+                                            setBackgroundColor(AndroidColor.BLACK)
+                                            isVerticalScrollBarEnabled = false
+                                            isHorizontalScrollBarEnabled = false
+                                            overScrollMode = WebView.OVER_SCROLL_NEVER
+                                            setInitialScale(0)
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            getSettings().apply {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = false
+                                                allowFileAccess = true
+                                                allowContentAccess = false
+                                                useWideViewPort = true
+                                                loadWithOverviewMode = true
+                                                builtInZoomControls = false
+                                                displayZoomControls = false
+                                                cacheMode = WebSettings.LOAD_NO_CACHE
                                             }
-                                        }
-                                        webViewClient = object : WebViewClient() {
-                                            override fun shouldOverrideUrlLoading(
-                                                view: WebView?,
-                                                request: WebResourceRequest?
-                                            ): Boolean = true
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                runCatching {
+                                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                                }
+                                            }
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                                    if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                        jsErrorBanner = "JS(L${cm.lineNumber()}): ${cm.message()}"
+                                                    }
+                                                    return super.onConsoleMessage(cm)
+                                                }
+                                            }
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): Boolean = true
 
-                                            override fun onPageFinished(view: WebView?, url: String?) {
-                                                val wv = view ?: return
-                                                val latestPlan = previewPlan
-                                                if (latestPlan.episodeJson.isNotBlank()) {
-                                                    evaluateHookScript(
-                                                        wv,
-                                                        WebViewFrameRenderer.buildLoadEpisodeJsonScript(latestPlan.episodeJson)
+                                                override fun shouldInterceptRequest(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): WebResourceResponse? {
+                                                    return GlbAssetRepository.interceptWebViewRequest(ctx, request)
+                                                        ?: super.shouldInterceptRequest(view, request)
+                                                }
+
+                                                override fun onPageFinished(view: WebView?, url: String?) {
+                                                    val wv = view ?: return
+                                                    if (rendererCrashed || webViewRef !== wv) return
+                                                    wv.evaluateJavascript("window.__toonforgeReady === false") { raw ->
+                                                        if (rendererCrashed || webViewRef !== wv) return@evaluateJavascript
+                                                        if (raw == "true") {
+                                                            waitingForModels = true
+                                                            asyncReadyCheckNonce++
+                                                        } else {
+                                                            waitingForModels = false
+                                                            applyInitialPreviewHooks(wv)
+                                                            pageLoaded = true
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun onRenderProcessGone(
+                                                    view: WebView?,
+                                                    detail: RenderProcessGoneDetail?
+                                                ): Boolean {
+                                                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                        detail?.didCrash() == true
+                                                    } else {
+                                                        true
+                                                    }
+                                                    rendererCrashed = true
+                                                    isPlaying = false
+                                                    pageLoaded = false
+                                                    jsErrorBanner = "Nag-crash ang Preview WebView renderer (didCrash=$didCrash). Pindutin ang Reload Preview para magsimula ulit."
+                                                    DiagnosticLogBuffer.record(
+                                                        "PREVIEW_WEBVIEW",
+                                                        "Preview WebView renderer process gone (didCrash=$didCrash)",
+                                                        isError = true
                                                     )
+                                                    runCatching {
+                                                        (view?.parent as? ViewGroup)?.removeView(view)
+                                                        view?.stopLoading()
+                                                        view?.destroy()
+                                                    }
+                                                    if (webViewRef === view) {
+                                                        webViewRef = null
+                                                    }
+                                                    return true
                                                 }
-                                                evaluateHookScript(
-                                                    wv,
-                                                    WebViewFrameRenderer.buildSetAspectRatioScript(latestPlan.aspectRatioKey)
-                                                )
-                                                evaluateHookScript(
-                                                    wv,
-                                                    WebViewFrameRenderer.buildSetSceneTimingsScript(latestPlan.durationsSec)
-                                                )
-                                                evaluateHookScript(
-                                                    wv,
-                                                    WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec)
-                                                )
-                                                lastAppliedTimingsKey =
-                                                    "${latestPlan.aspectRatioKey}|${latestPlan.durationsSec.joinToString(",") { String.format(Locale.US, "%.3f", it) }}"
-                                                pageLoaded = true
                                             }
+                                            webViewRef = this
                                         }
-                                        webViewRef = this
-                                    }
-                                },
-                                update = { wv ->
-                                    webViewRef = wv
-                                    val newDocKey = "${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}"
-                                    if (loadedDocKey != newDocKey) {
-                                        loadedDocKey = newDocKey
-                                        pageLoaded = false
-                                        jsErrorBanner = null
-                                        lastAppliedTimingsKey = null
-                                        val prepared = WebViewFrameRenderer.prepareHtmlForWebView(previewPlan.htmlDocument)
-                                        wv.loadDataWithBaseURL(
-                                            WebViewFrameRenderer.ASSET_BASE_URL,
-                                            prepared,
-                                            "text/html",
-                                            "UTF-8",
-                                            null
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                    },
+                                    update = { wv ->
+                                        if (rendererCrashed) return@AndroidView
+                                        webViewRef = wv
+                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}"
+                                        if (loadedDocKey != newDocKey) {
+                                            loadedDocKey = newDocKey
+                                            pageLoaded = false
+                                            waitingForModels = false
+                                            jsErrorBanner = null
+                                            lastAppliedTimingsKey = null
+                                            val prepared = WebViewFrameRenderer.prepareHtmlForWebView(
+                                                htmlDocument = previewPlan.htmlDocument,
+                                                safe3dTier = resolved3dTier
+                                            )
+                                            wv.loadDataWithBaseURL(
+                                                WebViewFrameRenderer.ASSET_BASE_URL,
+                                                prepared,
+                                                "text/html",
+                                                "UTF-8",
+                                                null
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                            if (!pageLoaded) {
+                            if (!pageLoaded && !rendererCrashed) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(Color.Black.copy(alpha = 0.55f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    CircularProgressIndicator(color = ForgeCoral)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = ForgeCoral)
+                                        if (waitingForModels) {
+                                            Text(
+                                                text = "Loading 3D models...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (rendererCrashed) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.85f))
+                                        .padding(20.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = "Preview renderer crashed",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Text(
+                                            text = "WebView Renderer Crashed",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Button(
+                                            onClick = {
+                                                rendererCrashed = false
+                                                pageLoaded = false
+                                                jsErrorBanner = null
+                                                loadedDocKey = null
+                                                lastAppliedTimingsKey = null
+                                                webViewReloadNonce++
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                                            modifier = Modifier.testTag("preview_reload_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Reload Preview")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -421,7 +605,8 @@ fun PreviewScreen(
                         Text(
                             text = jsErrorBanner.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }

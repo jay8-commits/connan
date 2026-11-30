@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
 import com.example.data.SettingsDataStore
@@ -22,10 +23,13 @@ import com.example.llm.DirectStoryboardParser
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.CaptionStylePreset
+import com.example.model.Doctor3dStatus
 import com.example.model.GenerationProgress
 import com.example.model.PipelineStep
 import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.ProductionMode
+import com.example.model.Safe3dFallbackPrompt
+import com.example.model.Safe3dTier
 import com.example.model.ScriptSourceMode
 import com.example.model.StoryNiche
 import com.example.model.TimelineScene
@@ -36,13 +40,20 @@ import com.example.model.WordTiming
 import com.example.net.NetworkPreflightHelper
 import com.example.render.CharacterSpriteProcessor
 import com.example.render.DeterministicVideoExporter
+import com.example.render.Doctor3dRunner
 import com.example.render.ExternalClipFrameSource
 import com.example.render.RenderHealthUtils
+import com.example.render.Safe3dSupport
+import com.example.render.StaticCheckSeverity
 import com.example.render.StudioRendererBridge
+import com.example.render.ThermalAction
+import com.example.render.ThermalCheckpointStopException
+import com.example.render.ThermalGuardTracker
 import com.example.render.WebViewFrameRenderer
 import com.example.render.WebViewFrameTimeoutException
 import com.example.render.WebViewJsException
 import com.example.render.WebViewRenderProcessGoneException
+import com.example.render.WebViewWebGlFailureException
 import com.example.tts.AudioPcmStitcher
 import com.example.tts.EdgeTtsClient
 import com.example.tts.ElevenLabsClient
@@ -56,11 +67,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -84,7 +98,8 @@ data class RenderBatchItem(
     val niche: StoryNiche = StoryNiche.SA_BAYANG_ITO,
     val ttsProviderOverride: TtsProviderType? = null,
     val videoBitrateOverride: Int? = null,
-    val captionStyleOverride: CaptionStylePreset? = null
+    val captionStyleOverride: CaptionStylePreset? = null,
+    val safe3dTierOverride: Safe3dTier? = null
 )
 
 class VideoGenerationService : Service() {
@@ -150,6 +165,9 @@ class VideoGenerationService : Service() {
                         if (item.captionStyleOverride != null) {
                             put("caption_style_override", item.captionStyleOverride.storageKey)
                         }
+                        if (item.safe3dTierOverride != null) {
+                            put("safe_3d_tier_override", item.safe3dTierOverride.storageKey)
+                        }
                     }
                 )
             }
@@ -188,6 +206,8 @@ class VideoGenerationService : Service() {
                         val captionOverride = captionRaw.takeIf { it.isNotEmpty() }?.let {
                             CaptionStylePreset.fromRaw(it)
                         }
+                        val safe3dRaw = obj.optString("safe_3d_tier_override", "").trim()
+                        val safe3dOverride = Safe3dTier.fromRaw(safe3dRaw)
                         add(
                             RenderBatchItem(
                                 topic = obj.optString("topic", "").trim(),
@@ -203,7 +223,8 @@ class VideoGenerationService : Service() {
                                 niche = StoryNiche.fromRaw(obj.optString("niche", "")),
                                 ttsProviderOverride = providerOverride,
                                 videoBitrateOverride = bitrateOverride,
-                                captionStyleOverride = captionOverride
+                                captionStyleOverride = captionOverride,
+                                safe3dTierOverride = safe3dOverride
                             )
                         )
                     }
@@ -230,9 +251,15 @@ class VideoGenerationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        WebViewFrameRenderer.ensureSlowWholeDocumentDrawEnabled()
         serviceScope.launch(Dispatchers.IO) {
             RenderHealthUtils.cleanupStaleWorkDirs(cacheDir)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        DiagnosticLogBuffer.record("MEMORY", "onTrimMemory(level=$level)", isError = false)
     }
 
     override fun onTimeout(startId: Int) {
@@ -487,6 +514,7 @@ class VideoGenerationService : Service() {
         var lastFailureMessage: String? = null
         var lastCanResume = false
         var pendingFallbackPrompt: TtsFallbackPrompt? = null
+        var pendingSafe3dFallbackPrompt: Safe3dFallbackPrompt? = null
         try {
             while (true) {
                 val nextItem: RenderBatchItem?
@@ -515,6 +543,9 @@ class VideoGenerationService : Service() {
                         queuedBatchCount = remainingCount,
                         completedBatchCount = completedBatchCount,
                         fallbackPrompt = null,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
+                        last3dScanResult = if (resumeCp != null) cur.last3dScanResult else null,
                         canResume = false,
                         warnings = if (resumeCp != null) cur.warnings else emptyList()
                     )
@@ -567,12 +598,35 @@ class VideoGenerationService : Service() {
                         }
                         break
                     }
+                    if (itemOutcome.safe3dFallbackPrompt != null) {
+                        pendingSafe3dFallbackPrompt = itemOutcome.safe3dFallbackPrompt
+                        synchronized(queueLock) {
+                            renderQueue.clear()
+                        }
+                        break
+                    }
                 }
             }
 
             val totalDone = completedBatchCount
             val finalTotal = totalBatchCount.coerceAtLeast(totalDone)
-            if (pendingFallbackPrompt != null) {
+            if (pendingSafe3dFallbackPrompt != null) {
+                val errMsg = lastFailureMessage ?: "3D WebGL render failed"
+                PipelineProgressBus.update { cur ->
+                    cur.copy(
+                        step = PipelineStep.ERROR,
+                        statusMessage = errMsg,
+                        errorMessage = errMsg,
+                        isRunning = false,
+                        queuedBatchCount = 0,
+                        fallbackPrompt = null,
+                        safe3dFallbackPrompt = pendingSafe3dFallbackPrompt,
+                        thermalPausedMessage = null,
+                        canResume = lastCanResume
+                    )
+                }
+                updateNotification(errMsg, 0)
+            } else if (pendingFallbackPrompt != null) {
                 val errMsg = lastFailureMessage ?: "Voice synthesis failed"
                 PipelineProgressBus.update { cur ->
                     cur.copy(
@@ -582,6 +636,8 @@ class VideoGenerationService : Service() {
                         isRunning = false,
                         queuedBatchCount = 0,
                         fallbackPrompt = pendingFallbackPrompt,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
                         canResume = lastCanResume
                     )
                 }
@@ -608,6 +664,8 @@ class VideoGenerationService : Service() {
                         totalBatchCount = finalTotal,
                         completedBatchCount = totalDone,
                         fallbackPrompt = null,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
                         canResume = false
                     )
                 }
@@ -622,6 +680,8 @@ class VideoGenerationService : Service() {
                         isRunning = false,
                         queuedBatchCount = 0,
                         fallbackPrompt = null,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
                         canResume = lastCanResume
                     )
                 }
@@ -645,6 +705,8 @@ class VideoGenerationService : Service() {
                         isRunning = false,
                         queuedBatchCount = 0,
                         fallbackPrompt = null,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
                         canResume = (cp != null)
                     )
                 }
@@ -658,6 +720,8 @@ class VideoGenerationService : Service() {
                         isRunning = false,
                         queuedBatchCount = 0,
                         fallbackPrompt = null,
+                        safe3dFallbackPrompt = null,
+                        thermalPausedMessage = null,
                         canResume = false
                     )
                 }
@@ -673,6 +737,7 @@ class VideoGenerationService : Service() {
         val exportResult: com.example.render.ExportResult? = null,
         val errorMessage: String? = null,
         val fallbackPrompt: TtsFallbackPrompt? = null,
+        val safe3dFallbackPrompt: Safe3dFallbackPrompt? = null,
         val canResume: Boolean = false
     )
     private suspend fun runPipeline(
@@ -713,19 +778,59 @@ class VideoGenerationService : Service() {
         var activeFrameTimeSec = 0.0
         var sceneStartMsList: List<Double> = emptyList()
         var sceneEndMsList: List<Double> = emptyList()
+        var effectiveDirectScript = directScriptOverride.trim()
+        var activeProviderType = ttsProviderOverride ?: TtsProviderType.ELEVEN_LABS
+        var requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: 12_000_000)
+            .coerceAtLeast(2_000_000)
+        var activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: CaptionStylePreset.CLASSIC_DARK
+        var isWebGlCustomHtml = false
+        var active3dTier = batchItemForRetry?.safe3dTierOverride ?: Safe3dTier.TIER_0_STANDARD
+
+        fun buildSafe3dFallbackPrompt(
+            failedTier: Safe3dTier,
+            suggestedTier: Safe3dTier,
+            sceneNum: Int,
+            reason: String
+        ): Safe3dFallbackPrompt {
+            val baseItem = batchItemForRetry ?: RenderBatchItem(
+                topic = topic,
+                style = style,
+                durationSec = durationSec,
+                voiceIdOverride = voiceIdOverride,
+                productionMode = productionMode,
+                importedClipUris = importedClipUris,
+                scriptSourceModeOverride = scriptSourceModeOverride,
+                directScriptOverride = effectiveDirectScript,
+                voiceIdCatOverride = voiceIdCatOverride,
+                aspectRatio = aspectRatio,
+                niche = niche,
+                ttsProviderOverride = activeProviderType,
+                videoBitrateOverride = requestedVideoBitrate,
+                captionStyleOverride = activeCaptionStyle,
+                safe3dTierOverride = suggestedTier
+            )
+            val retryItem = baseItem.copy(safe3dTierOverride = suggestedTier)
+            return Safe3dFallbackPrompt(
+                failedTier = failedTier,
+                suggestedTier = suggestedTier,
+                sceneNumber = sceneNum,
+                reason = reason,
+                batchItemsJson = serializeBatchItemsToJson(listOf(retryItem) + remainingBatchItems)
+            )
+        }
 
         try {
             val settingsStore = SettingsDataStore(applicationContext)
             val settings = settingsStore.getSnapshot()
-            val effectiveDirectScript = directScriptOverride.ifBlank { settings.directScriptText }.trim()
+            effectiveDirectScript = directScriptOverride.ifBlank { settings.directScriptText }.trim()
             val effectiveVoiceId = ElevenLabsClient.cleanCredential(voiceIdOverride)
                 .ifBlank { settings.effectiveVoiceId }
             val effectiveSecondaryVoiceId = ElevenLabsClient.cleanCredential(voiceIdCatOverride)
                 .ifBlank { settings.effectiveSecondaryVoiceId }
-            val activeProviderType = ttsProviderOverride ?: settings.ttsProvider
-            val requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: settings.videoQuality.bitrateBps)
+            activeProviderType = ttsProviderOverride ?: settings.ttsProvider
+            requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: settings.videoQuality.bitrateBps)
                 .coerceAtLeast(2_000_000)
-            val activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: settings.captionStyle
+            activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: settings.captionStyle
             val videoWidth = resumeCheckpoint?.videoWidth ?: aspectRatio.width
             val videoHeight = resumeCheckpoint?.videoHeight ?: aspectRatio.height
             if (effectiveDirectScript.isBlank()) {
@@ -827,6 +932,7 @@ class VideoGenerationService : Service() {
                 style = style
             )
             val directCustomHtmlDoc: String? = parsedScript.customHtmlDocument
+            isWebGlCustomHtml = directCustomHtmlDoc != null && Safe3dSupport.isWebGlHtml(directCustomHtmlDoc)
             val scenes = parsedScript.scenes
             publish(
                 PipelineStep.SCRIPT,
@@ -836,6 +942,132 @@ class VideoGenerationService : Service() {
                 sceneCount = scenes.size,
                 providerInfo = "${parsedScript.providerLabel} • ${activeProviderType.displayName}"
             )
+
+            // SAFE 3D PREFLIGHT (Read-only static validation + Auto 3D Doctor + Pre-render 3D scan BEFORE audio)
+            active3dTier = Safe3dTier.TIER_0_STANDARD
+
+            if (isWebGlCustomHtml && directCustomHtmlDoc != null) {
+                val tfAssetsDir = com.example.data.GlbAssetRepository.getAssetsDir(applicationContext)
+                val staticReport = Safe3dSupport.runStatic3dHtmlChecks(
+                    htmlDocument = directCustomHtmlDoc,
+                    tfAssetsDir = tfAssetsDir
+                )
+                staticReport.glbModels.forEach { glb ->
+                    val meta = glb.metadata
+                    if (!glb.isValidFilename || !glb.isImported) {
+                        DiagnosticLogBuffer.record(
+                            "TF_ASSET",
+                            "Missing or invalid referenced GLB: ${glb.filename}",
+                            isError = true
+                        )
+                    } else if (meta != null) {
+                        DiagnosticLogBuffer.record(
+                            "TF_ASSET",
+                            "Preflight GLB '${glb.filename}': ${meta.magicString} v${meta.version}, ${com.example.render.GlbBinaryParser.formatBytes(meta.fileSizeBytes)}, meshes=${meta.meshCount}, mats=${meta.materialCount}, tex=${meta.textureCount}, anims=${meta.animationCount}, tris=${meta.estimatedTriangles}"
+                        )
+                    }
+                }
+                staticReport.errors.forEach { issue ->
+                    DiagnosticLogBuffer.record("3D_STATIC_ERR", "${issue.code}: ${issue.message}", isError = true)
+                    appendWarning("3D HTML Error [${issue.code}]: ${issue.message}")
+                }
+                staticReport.warnings.forEach { issue ->
+                    DiagnosticLogBuffer.record("3D_STATIC_WARN", "${issue.code}: ${issue.message}", isError = false)
+                    appendWarning("3D HTML Notice [${issue.code}]: ${issue.message}")
+                }
+
+                var doctorReport = settings.doctor3dReport
+                if (Safe3dSupport.shouldAutoRunDoctor(
+                        doctorReport = doctorReport,
+                        currentAppVersionCode = BuildConfig.VERSION_CODE,
+                        currentDeviceModel = Build.MODEL.orEmpty(),
+                        currentAndroidRelease = Build.VERSION.RELEASE.orEmpty()
+                    )
+                ) {
+                    publish(
+                        PipelineStep.SCRIPT,
+                        0.6f,
+                        0.12f,
+                        "Running automatic 3D Doctor check on this device..."
+                    )
+                    doctorReport = Doctor3dRunner.runDoctor(applicationContext) { statusMsg ->
+                        publish(PipelineStep.SCRIPT, 0.7f, 0.14f, statusMsg)
+                    }
+                    settingsStore.saveDoctor3dReport(doctorReport)
+                    if (doctorReport.isSoftwareRenderer) {
+                        appendWarning("Software WebGL renderer (${doctorReport.rendererString}) detected — 3D capture will be very slow.")
+                    }
+                    if (doctorReport.status == Doctor3dStatus.NOT_SUPPORTED) {
+                        appendWarning(doctorReport.summaryMessage)
+                    }
+                }
+
+                active3dTier = batchItemForRetry?.safe3dTierOverride ?: Safe3dSupport.resolveEffective3dTier(
+                    mode = settings.safe3dMode,
+                    doctorReport = doctorReport,
+                    rememberedDeviceTier = settings.rememberedDevice3dTier
+                )
+                DiagnosticLogBuffer.record(
+                    "3D_TIER",
+                    "Resolved Safe 3D mode=${settings.safe3dMode.shortLabel} -> active=${active3dTier.displayName}"
+                )
+                if (active3dTier == Safe3dTier.TIER_2_COMPAT_CAPTURE) {
+                    appendWarning("Tier 2 Compatibility Capture active: DOM overlays (HUD, fade) are NOT included in captured frames.")
+                }
+
+                if (resumeCheckpoint == null) {
+                    val estSceneDurations = scenes.map { sc ->
+                        sc.durationSec.takeIf { it > 0.0 } ?: (durationSec.toDouble() / scenes.size.coerceAtLeast(1)).coerceAtLeast(1.0)
+                    }
+                    try {
+                        publish(
+                            PipelineStep.SCRIPT,
+                            0.85f,
+                            0.18f,
+                            "Scanning 3D scene geometry & capture speed (${active3dTier.shortLabel})..."
+                        )
+                        val scanResult = Doctor3dRunner.runPreRender3dScan(
+                            context = applicationContext,
+                            htmlDocument = directCustomHtmlDoc,
+                            sceneDurationsSec = estSceneDurations,
+                            aspectRatio = aspectRatio,
+                            safe3dTier = active3dTier
+                        )
+                        PipelineProgressBus.update { cur -> cur.copy(last3dScanResult = scanResult) }
+                        scanResult.warnings.forEach { w -> appendWarning(w) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (scanCrashErr: WebViewRenderProcessGoneException) {
+                        val nextTier = Safe3dSupport.nextEscalationTier(active3dTier)
+                        if (nextTier != null) {
+                            return SingleRenderOutcome(
+                                errorMessage = scanCrashErr.message ?: "WebView renderer crashed under ${active3dTier.shortLabel}",
+                                safe3dFallbackPrompt = buildSafe3dFallbackPrompt(
+                                    failedTier = active3dTier,
+                                    suggestedTier = nextTier,
+                                    sceneNum = 1,
+                                    reason = scanCrashErr.message ?: "WebView renderer process crashed during 3D scan"
+                                )
+                            )
+                        }
+                        throw scanCrashErr
+                    } catch (scanWebGlErr: WebViewWebGlFailureException) {
+                        val nextTier = Safe3dSupport.nextEscalationTier(active3dTier)
+                        if (nextTier != null) {
+                            return SingleRenderOutcome(
+                                errorMessage = scanWebGlErr.message ?: "3D scan failed under ${active3dTier.shortLabel}",
+                                safe3dFallbackPrompt = buildSafe3dFallbackPrompt(
+                                    failedTier = active3dTier,
+                                    suggestedTier = nextTier,
+                                    sceneNum = 1,
+                                    reason = scanWebGlErr.message ?: "WebGL failure during pre-render scan"
+                                )
+                            )
+                        }
+                        throw scanWebGlErr
+                    }
+                }
+            }
 
             // PREFLIGHT 1: STORAGE FREE SPACE CHECK (temp buffers + output MP4)
             val estDurationSec = resumeCheckpoint?.totalDurationMs?.div(1000.0)
@@ -1248,9 +1480,30 @@ class VideoGenerationService : Service() {
                     height = videoHeight,
                     sceneDurationsSec = sceneDurationsSec,
                     aspectRatioKey = aspectRatio.ratioKey,
-                    episodeJson = episodeJson
+                    episodeJson = episodeJson,
+                    safe3dTier = active3dTier
                 )
                 webViewFrameRenderer = renderer
+
+                if (isWebGlCustomHtml) {
+                    val midTimeSec = (stitchedAudio.totalDurationMs / 2000.0).coerceAtLeast(0.5)
+                    renderer.warmUpWebGl(midTimeSec = midTimeSec)
+                    val gpuInfo = renderer.queryGpuInfo()
+                    if (gpuInfo.hasContext &&
+                        gpuInfo.drawingBufferWidth > 0 &&
+                        gpuInfo.drawingBufferHeight > 0 &&
+                        (gpuInfo.drawingBufferWidth != videoWidth || gpuInfo.drawingBufferHeight != videoHeight)
+                    ) {
+                        appendWarning(
+                            "WebGL drawingBuffer (${gpuInfo.drawingBufferWidth}x${gpuInfo.drawingBufferHeight}) does not match video resolution (${videoWidth}x${videoHeight})."
+                        )
+                    }
+                    if (Safe3dSupport.isSoftwareRendererName(gpuInfo.renderer)) {
+                        appendWarning("Software WebGL renderer (${gpuInfo.renderer}) active — capture will be slow.")
+                    }
+                }
+
+                var isFirstCapturedFrame = true
                 { _, currentMs, targetBitmap ->
                     activeFrameTimeSec = currentMs / 1000.0
                     activeSceneNumber = RenderHealthUtils.findSceneNumberForTimeMs(
@@ -1258,7 +1511,13 @@ class VideoGenerationService : Service() {
                         sceneStartMs = sceneStartMsList,
                         sceneEndMs = sceneEndMsList
                     )
-                    renderer.renderFrameAt(activeFrameTimeSec, targetBitmap)
+                    val firstFlag = isFirstCapturedFrame
+                    isFirstCapturedFrame = false
+                    renderer.renderFrameAt(
+                        seconds = activeFrameTimeSec,
+                        targetBitmap = targetBitmap,
+                        isFirstCapturedFrame = firstFlag
+                    )
                 }
             } else {
                 null
@@ -1270,6 +1529,7 @@ class VideoGenerationService : Service() {
                 0
             }
 
+            val thermalTracker = ThermalGuardTracker()
             val exporter = DeterministicVideoExporter(galleryRepo)
             val exportRes = exporter.exportToMediaStore(
                 scenes = timelineScenes,
@@ -1327,7 +1587,68 @@ class VideoGenerationService : Service() {
                 onWarning = { warning -> appendWarning(warning) },
                 sceneStartMs = sceneStartMsList,
                 sceneEndMs = sceneEndMsList,
-                captionStyle = activeCaptionStyle
+                captionStyle = activeCaptionStyle,
+                isWebGlScene = isWebGlCustomHtml,
+                onThermalCheck = { framesInRun ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        thermalTracker.shouldPollThermalStatus(framesInRun)
+                    ) {
+                        val status = powerManager.currentThermalStatus
+                        if (thermalTracker.isThermalSevereOrWorse(status)) {
+                            when (thermalTracker.onOverheatDetected()) {
+                                ThermalAction.CHECKPOINT_AND_STOP -> {
+                                    DiagnosticLogBuffer.record(
+                                        "THERMAL",
+                                        "Device still hot (status=$status) after ${thermalTracker.maxCoolingPauses} cooling pauses — saving checkpoint & stopping.",
+                                        sceneNumber = activeSceneNumber,
+                                        isError = true
+                                    )
+                                    throw ThermalCheckpointStopException(
+                                        "Mainit pa rin ang phone matapos ang 3 cooling pauses. Na-save ang checkpoint — i-Resume na lang kapag lumamig na."
+                                    )
+                                }
+                                ThermalAction.PAUSE_COOLING -> {
+                                    val pauseIdx = thermalTracker.coolingPausesUsed
+                                    DiagnosticLogBuffer.record(
+                                        "THERMAL",
+                                        "Thermal status=$status >= SEVERE; pausing up to 60s (pause $pauseIdx/${thermalTracker.maxCoolingPauses}).",
+                                        sceneNumber = activeSceneNumber
+                                    )
+                                    PipelineProgressBus.update { cur ->
+                                        cur.copy(
+                                            thermalPausedMessage = ThermalGuardTracker.COOLING_MESSAGE,
+                                            statusMessage = "${ThermalGuardTracker.COOLING_MESSAGE} ($pauseIdx/3)"
+                                        )
+                                    }
+                                    updateNotification(ThermalGuardTracker.COOLING_MESSAGE, 0)
+                                    val startWaitMs = System.currentTimeMillis()
+                                    while (System.currentTimeMillis() - startWaitMs < thermalTracker.maxPauseDurationMs) {
+                                        currentCoroutineContext().ensureActive()
+                                        if (thermalTracker.isThermalRecovered(powerManager.currentThermalStatus)) {
+                                            break
+                                        }
+                                        delay(2_000L)
+                                    }
+                                    PipelineProgressBus.update { cur -> cur.copy(thermalPausedMessage = null) }
+                                    val postStatus = powerManager.currentThermalStatus
+                                    if (!thermalTracker.isThermalRecovered(postStatus) &&
+                                        thermalTracker.coolingPausesUsed >= thermalTracker.maxCoolingPauses
+                                    ) {
+                                        throw ThermalCheckpointStopException(
+                                            "Mainit pa rin ang phone matapos magpalamig nang 3 beses. Na-save ang checkpoint — i-Resume mamaya."
+                                        )
+                                    }
+                                    DiagnosticLogBuffer.record(
+                                        "THERMAL",
+                                        "Resuming render after thermal wait (status=$postStatus).",
+                                        sceneNumber = activeSceneNumber
+                                    )
+                                }
+                                ThermalAction.CONTINUE -> Unit
+                            }
+                        }
+                    }
+                }
             )
 
             // Success -> delete durable checkpoint
@@ -1339,27 +1660,103 @@ class VideoGenerationService : Service() {
                     generatedScenesPreview = previewScenes,
                     outputVideoUri = exportRes.mediaStoreUri,
                     outputDisplayName = exportRes.displayName,
+                    thermalPausedMessage = null,
                     canResume = false
                 )
             }
             return SingleRenderOutcome(exportResult = exportRes)
         } catch (ce: CancellationException) {
             throw ce
-        } catch (wvCrash: WebViewRenderProcessGoneException) {
-            val tStr = String.format(Locale.US, "%.2f", wvCrash.timeSec.coerceAtLeast(activeFrameTimeSec))
-            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
-            val errMsg = "Nag-crash ang WebView renderer sa ${sceneTag}(t=${tStr}s). Na-save ang checkpoint — pindutin ang Resume para ituloy."
-            DiagnosticLogBuffer.record("WEBVIEW", "$errMsg | JS: ${wvCrash.recentErrors.joinToString("; ")}", sceneNumber = activeSceneNumber, isError = true)
+        } catch (thermalStop: ThermalCheckpointStopException) {
+            val errMsg = thermalStop.message ?: "Mainit ang phone; na-save ang checkpoint para sa Resume."
+            DiagnosticLogBuffer.record("THERMAL", errMsg, sceneNumber = activeSceneNumber, isError = true)
             latestCheckpoint?.let { cp ->
                 val saved = cp.copy(pauseReason = errMsg, savedAtMs = System.currentTimeMillis())
                 latestCheckpoint = saved
                 runCatching { RenderCheckpointManager.saveCheckpoint(checkpointDir, saved) }
             }
             return SingleRenderOutcome(errorMessage = errMsg, canResume = (latestCheckpoint != null))
+        } catch (wvWebGl: WebViewWebGlFailureException) {
+            val tStr = String.format(Locale.US, "%.2f", wvWebGl.timeSec.coerceAtLeast(activeFrameTimeSec))
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
+            val rawReason = wvWebGl.message ?: "WebGL capture failure"
+            val errMsg = "${sceneTag}(t=${tStr}s): $rawReason"
+            DiagnosticLogBuffer.record(
+                "3D_WEBGL_FAIL",
+                "$errMsg | JS: ${wvWebGl.recentErrors.joinToString("; ")}",
+                sceneNumber = activeSceneNumber,
+                isError = true
+            )
+            latestCheckpoint?.let { cp ->
+                val saved = cp.copy(pauseReason = errMsg, savedAtMs = System.currentTimeMillis())
+                latestCheckpoint = saved
+                runCatching { RenderCheckpointManager.saveCheckpoint(checkpointDir, saved) }
+            }
+            val nextTier = if (isWebGlCustomHtml) Safe3dSupport.nextEscalationTier(active3dTier) else null
+            return SingleRenderOutcome(
+                errorMessage = errMsg,
+                safe3dFallbackPrompt = nextTier?.let { suggested ->
+                    Safe3dFallbackPrompt(
+                        failedTier = active3dTier,
+                        suggestedTier = suggested,
+                        sceneNumber = activeSceneNumber.coerceAtLeast(1),
+                        reason = errMsg,
+                        batchItemsJson = serializeBatchItemsToJson(
+                            listOf(
+                                (batchItemForRetry ?: RenderBatchItem(
+                                    topic = topic,
+                                    style = style,
+                                    durationSec = durationSec,
+                                    voiceIdOverride = voiceIdOverride,
+                                    productionMode = productionMode,
+                                    importedClipUris = importedClipUris,
+                                    scriptSourceModeOverride = scriptSourceModeOverride,
+                                    directScriptOverride = effectiveDirectScript,
+                                    voiceIdCatOverride = voiceIdCatOverride,
+                                    aspectRatio = aspectRatio,
+                                    niche = niche,
+                                    ttsProviderOverride = activeProviderType,
+                                    videoBitrateOverride = requestedVideoBitrate,
+                                    captionStyleOverride = activeCaptionStyle
+                                )).copy(safe3dTierOverride = suggested)
+                            ) + remainingBatchItems
+                        )
+                    )
+                },
+                canResume = (latestCheckpoint != null)
+            )
+        } catch (wvCrash: WebViewRenderProcessGoneException) {
+            val tStr = String.format(Locale.US, "%.2f", wvCrash.timeSec.coerceAtLeast(activeFrameTimeSec))
+            val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
+            val errMsg = if (latestCheckpoint != null) {
+                "Nag-crash ang WebView renderer sa ${sceneTag}(t=${tStr}s). Na-save ang checkpoint — pindutin ang Resume para ituloy."
+            } else {
+                "Nag-crash ang WebView renderer sa ${sceneTag}(t=${tStr}s)."
+            }
+            DiagnosticLogBuffer.record("WEBVIEW", "$errMsg | JS: ${wvCrash.recentErrors.joinToString("; ")}", sceneNumber = activeSceneNumber, isError = true)
+            latestCheckpoint?.let { cp ->
+                val saved = cp.copy(pauseReason = errMsg, savedAtMs = System.currentTimeMillis())
+                latestCheckpoint = saved
+                runCatching { RenderCheckpointManager.saveCheckpoint(checkpointDir, saved) }
+            }
+            val nextTier = if (isWebGlCustomHtml) Safe3dSupport.nextEscalationTier(active3dTier) else null
+            return SingleRenderOutcome(
+                errorMessage = errMsg,
+                safe3dFallbackPrompt = nextTier?.let { suggested ->
+                    buildSafe3dFallbackPrompt(
+                        failedTier = active3dTier,
+                        suggestedTier = suggested,
+                        sceneNum = activeSceneNumber.coerceAtLeast(1),
+                        reason = errMsg
+                    )
+                },
+                canResume = (latestCheckpoint != null)
+            )
         } catch (wvJs: WebViewJsException) {
             val tStr = String.format(Locale.US, "%.2f", wvJs.timeSec)
             val sceneTag = activeSceneNumber.takeIf { it > 0 }?.let { "Scene $it " } ?: ""
-            val errMsg = "May JavaScript error sa ${sceneTag}at t=${tStr}s: ${wvJs.jsError}"
+            val guided = Safe3dSupport.detectThreeJsRuntimeErrorGuidance(wvJs.jsError) ?: wvJs.jsError
+            val errMsg = "May JavaScript error sa ${sceneTag}at t=${tStr}s: $guided"
             DiagnosticLogBuffer.record("WEBVIEW_JS", "$errMsg | History: ${wvJs.recentErrors.joinToString("; ")}", sceneNumber = activeSceneNumber, isError = true)
             return SingleRenderOutcome(errorMessage = errMsg, canResume = false)
         } catch (wvTimeout: WebViewFrameTimeoutException) {
@@ -1395,7 +1792,9 @@ class VideoGenerationService : Service() {
                     DiagnosticLogBuffer.record("JS_LOG", jsErr)
                 }
             }
-            runCatching { webViewFrameRenderer?.close() }
+            withContext(NonCancellable) {
+                runCatching { webViewFrameRenderer?.closeAsync() }
+            }
             webViewFrameRenderer = null
             runCatching { externalClipFrameSource?.close() }
             runCatching { tempWorkDir.deleteRecursively() }

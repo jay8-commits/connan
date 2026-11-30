@@ -4,15 +4,18 @@ import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.view.Choreographer
 import android.view.PixelCopy
@@ -23,22 +26,44 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.data.GlbAssetRepository
+import com.example.model.Safe3dTier
+import com.example.service.DiagnosticLogBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
+
+data class WebGlStatsSnapshot(
+    val drawCalls: Long = 0L,
+    val triangles: Long = 0L
+)
+
+data class WebGlGpuInfo(
+    val hasContext: Boolean = false,
+    val renderer: String = "",
+    val vendor: String = "",
+    val version: String = "",
+    val maxTextureSize: Int = 0,
+    val drawingBufferWidth: Int = 0,
+    val drawingBufferHeight: Int = 0,
+    val contextLost: Boolean = false
+)
 
 class WebViewRenderProcessGoneException(
     val timeSec: Double,
@@ -59,6 +84,19 @@ class WebViewFrameTimeoutException(
     message: String
 ) : RuntimeException(message)
 
+class WebViewWebGlFailureException(
+    val timeSec: Double,
+    val recentErrors: List<String>,
+    val blankFrames: Boolean = false,
+    val contextLost: Boolean = false,
+    val pixelCopyFailed: Boolean = false,
+    message: String
+) : RuntimeException(message)
+
+class WebViewModelLoadTimeoutException(
+    message: String = WebViewFrameRenderer.MODEL_LOAD_TIMEOUT_MESSAGE
+) : RuntimeException(message)
+
 /**
  * Offscreen 1080x1920 / 1920x1080 deterministic WebView frame renderer that drives
  * `window.seekToTime(seconds)` frame-by-frame for [DeterministicVideoExporter].
@@ -74,7 +112,19 @@ class WebViewFrameRenderer private constructor(
         private const val TAG = "WebViewFrameRenderer"
         const val ASSET_BASE_URL = "file:///android_asset/"
         private const val THREE_JS_SCRIPT_TAG = "<script src=\"three.min.js\"></script>"
-        private const val WEBGL_PRESERVE_BUFFER_SHIM = """<script>(function(){if(window.__tfWebGlPatched)return;window.__tfWebGlPatched=true;var orig=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(t==='webgl'||t==='webgl2'||t==='experimental-webgl'){var m={};if(a&&typeof a==='object'){for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k))m[k]=a[k];}}m.preserveDrawingBuffer=true;return orig.call(this,t,m);}return orig.call(this,t,a);};})();</script>"""
+
+        // TODO: Bundle the Three.js r128 non-module GLTFLoader script:
+        // Download three@0.128.0/examples/js/loaders/GLTFLoader.js and save it to:
+        // app/src/main/assets/GLTFLoader.js
+        private const val GLTF_LOADER_SCRIPT_TAG = "<script src=\"GLTFLoader.js\"></script>"
+        private val THREE_SCRIPT_TAG_REGEX = Regex(
+            """<script\b[^>]*\bsrc\s*=\s*["'][^"']*three\.min\.js[^"']*["'][^>]*>\s*</script>""",
+            RegexOption.IGNORE_CASE
+        )
+
+        const val MODEL_LOAD_TIMEOUT_MESSAGE = "The 3D models did not finish loading"
+        const val ASYNC_MODEL_READY_TIMEOUT_MS = 60_000L
+        const val ASYNC_MODEL_READY_POLL_MS = 100L
 
         private val requestCounter = AtomicLong(1L)
         @Volatile
@@ -82,6 +132,53 @@ class WebViewFrameRenderer private constructor(
 
         private const val PER_FRAME_TIMEOUT_MS = 10_000L
         private const val MAX_RECENT_JS_ERRORS = 8
+
+        internal suspend fun awaitReadyFlagWithEvaluator(
+            shouldAbort: () -> Boolean,
+            evalIsReadyStrictlyFalse: suspend () -> Boolean,
+            evalIsReadyStrictlyTrue: suspend () -> Boolean,
+            evalFallbackReady: suspend () -> Boolean,
+            maxModelWaitMs: Long = ASYNC_MODEL_READY_TIMEOUT_MS,
+            modelPollIntervalMs: Long = ASYNC_MODEL_READY_POLL_MS,
+            onAsyncModelReady: () -> Unit = {},
+            onAsyncModelTimeout: () -> Unit = {}
+        ) {
+            if (shouldAbort()) return
+            if (evalIsReadyStrictlyFalse()) {
+                val intervalMs = modelPollIntervalMs.coerceAtLeast(1L)
+                val maxPolls = (maxModelWaitMs / intervalMs).toInt().coerceAtLeast(1)
+                for (poll in 0..maxPolls) {
+                    if (shouldAbort()) return
+                    if (evalIsReadyStrictlyTrue()) {
+                        onAsyncModelReady()
+                        return
+                    }
+                    if (poll < maxPolls) {
+                        kotlinx.coroutines.delay(intervalMs)
+                    }
+                }
+                onAsyncModelTimeout()
+                throw WebViewModelLoadTimeoutException(MODEL_LOAD_TIMEOUT_MESSAGE)
+            }
+
+            // Preserve original ~500ms (20 x 25ms) check whenever window.__toonforgeReady is NOT strictly false.
+            for (attempt in 0 until 20) {
+                if (shouldAbort()) return
+                val ready = evalFallbackReady()
+                if (ready || shouldAbort()) return
+                kotlinx.coroutines.delay(25L)
+            }
+        }
+
+        /**
+         * Builds the WebGL diagnostic & Safe 3D shim injected strictly into the in-memory
+         * WebView HTML copy whenever the HTML already uses WebGL / Three.js.
+         * Keeps literal `preserveDrawingBuffer=true` behavior intact.
+         */
+        fun buildWebGlShim(safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD): String {
+            val forceSafe = safe3dTier != Safe3dTier.TIER_0_STANDARD
+            return """<script>(function(){if(window.__tfWebGlPatched)return;window.__tfWebGlPatched=true;var __tfForceSafe=$forceSafe;window.__tfGl=null;window.__tfGlLost=false;window.__tfStats={drawCalls:0,triangles:0};window.__tfResetStats=function(){window.__tfStats={drawCalls:0,triangles:0};};function __tfTriCount(mode,cnt){if(!cnt||cnt<=0)return 0;if(mode===4)return Math.floor(cnt/3);if(mode===5||mode===6)return Math.max(0,cnt-2);return 0;}function __tfWrapProto(proto){if(!proto||proto.__tfDrawWrapped)return;proto.__tfDrawWrapped=true;if(typeof proto.drawArrays==='function'){var oa=proto.drawArrays;proto.drawArrays=function(m,f,c){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c);return oa.apply(this,arguments);};}if(typeof proto.drawElements==='function'){var oe=proto.drawElements;proto.drawElements=function(m,c,t,o){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c);return oe.apply(this,arguments);};}if(typeof proto.drawArraysInstanced==='function'){var oai=proto.drawArraysInstanced;proto.drawArraysInstanced=function(m,f,c,p){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c)*(p||1);return oai.apply(this,arguments);};}if(typeof proto.drawElementsInstanced==='function'){var oei=proto.drawElementsInstanced;proto.drawElementsInstanced=function(m,c,t,o,p){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c)*(p||1);return oei.apply(this,arguments);};}}__tfWrapProto(typeof WebGLRenderingContext!=='undefined'?WebGLRenderingContext.prototype:null);__tfWrapProto(typeof WebGL2RenderingContext!=='undefined'?WebGL2RenderingContext.prototype:null);window.__tfGpuInfo=function(){var g=window.__tfGl;if(!g)return{hasContext:false,renderer:'',vendor:'',version:'',maxTextureSize:0,drawingBufferWidth:0,drawingBufferHeight:0,contextLost:Boolean(window.__tfGlLost)};var dbg=null;try{dbg=g.getExtension('WEBGL_debug_renderer_info');}catch(_e){}var ren='';var ven='';var ver='';var maxTex=0;try{ren=(dbg?g.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)||g.getParameter(g.RENDERER)||'';}catch(_e){}try{ven=(dbg?g.getParameter(dbg.UNMASKED_VENDOR_WEBGL):null)||g.getParameter(g.VENDOR)||'';}catch(_e){}try{ver=g.getParameter(g.VERSION)||'';}catch(_e){}try{maxTex=Number(g.getParameter(g.MAX_TEXTURE_SIZE))||0;}catch(_e){}return{hasContext:true,renderer:String(ren||''),vendor:String(ven||''),version:String(ver||''),maxTextureSize:maxTex,drawingBufferWidth:Number(g.drawingBufferWidth)||0,drawingBufferHeight:Number(g.drawingBufferHeight)||0,contextLost:Boolean(window.__tfGlLost)};};var orig=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(__tfForceSafe&&(t==='webgl2'||t==='experimental-webgl2')){return null;}if(t==='webgl'||t==='webgl2'||t==='experimental-webgl'||t==='experimental-webgl2'){var m={};if(a&&typeof a==='object'){for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k))m[k]=a[k];}}m.preserveDrawingBuffer=true;if(__tfForceSafe){m.antialias=false;m.powerPreference='default';m.failIfMajorPerformanceCaveat=false;}var gl=orig.call(this,t,m);if(gl){window.__tfGl=gl;window.__tfGlLost=false;if(!this.__tfLossHooked){this.__tfLossHooked=true;this.addEventListener('webglcontextlost',function(ev){if(ev&&typeof ev.preventDefault==='function')ev.preventDefault();window.__tfGlLost=true;},false);this.addEventListener('webglcontextrestored',function(){window.__tfGlLost=false;},false);}if(!gl.__tfExtWrapped&&typeof gl.getExtension==='function'){gl.__tfExtWrapped=true;var og=gl.getExtension;gl.getExtension=function(name){var ext=og.call(this,name);if(ext&&name==='ANGLE_instanced_arrays'&&!ext.__tfInstWrapped){ext.__tfInstWrapped=true;if(typeof ext.drawArraysInstancedANGLE==='function'){var oa2=ext.drawArraysInstancedANGLE;ext.drawArraysInstancedANGLE=function(m2,f2,c2,p2){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m2,c2)*(p2||1);return oa2.apply(this,arguments);};}if(typeof ext.drawElementsInstancedANGLE==='function'){var oe2=ext.drawElementsInstancedANGLE;ext.drawElementsInstancedANGLE=function(m2,c2,t2,o2,p2){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m2,c2)*(p2||1);return oe2.apply(this,arguments);};}}return ext;};}}return gl;}return orig.call(this,t,a);};})();</script>"""
+        }
 
         fun buildSetSceneTimingsScript(durationsSec: List<Double>): String {
             val formatted = durationsSec.joinToString(",") { sec ->
@@ -96,7 +193,7 @@ class WebViewFrameRenderer private constructor(
         }
 
         fun buildLoadEpisodeJsonScript(episodeJson: String): String {
-            val quotedJson = org.json.JSONObject.quote(episodeJson)
+            val quotedJson = JSONObject.quote(episodeJson)
             return "if(typeof window.loadEpisodeJSON==='function'){window.loadEpisodeJSON($quotedJson);}"
         }
 
@@ -124,47 +221,91 @@ class WebViewFrameRenderer private constructor(
 
         /**
          * Prepares Custom HTML for offline asset loading via `loadDataWithBaseURL("file:///android_asset/", ...)`:
+         * - Non-WebGL HTML is returned byte-for-byte untouched.
          * - Automatically injects `<script src="three.min.js"></script>` before `</head>` if the HTML
          *   references `THREE.` and does not already include `three.min.js`.
-         * - Ensures WebGL `preserveDrawingBuffer: true` is enforced before user scripts execute so
-         *   `PixelCopy.request(...)` captures Three.js / WebGL frames reliably without blank buffers.
+         * - When the HTML references `THREE.GLTFLoader` and does not already include `GLTFLoader.js`,
+         *   injects `<script src="GLTFLoader.js"></script>` right AFTER `three.min.js` (injecting
+         *   `three.min.js` too when needed).
+         * - Injects the WebGL diagnostics & Safe 3D shim (`preserveDrawingBuffer=true`, context loss
+         *   tracking, draw call/triangle stats, GPU info, and Tier 1/2 WebGL1/safe options).
          */
-        fun prepareHtmlForWebView(htmlDocument: String): String {
+        fun prepareHtmlForWebView(
+            htmlDocument: String,
+            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
+        ): String {
             val trimmed = htmlDocument.trim()
             if (trimmed.isEmpty()) return htmlDocument
 
-            val referencesThree = htmlDocument.contains("THREE.")
+            val referencesGltfLoader = htmlDocument.contains("THREE.GLTFLoader")
+            val referencesThree = htmlDocument.contains("THREE.") || referencesGltfLoader
             val hasThreeScript = htmlDocument.contains("three.min.js", ignoreCase = true)
-            val usesWebGl = referencesThree || htmlDocument.contains("webgl", ignoreCase = true)
+            val hasGltfLoaderScript = htmlDocument.contains("GLTFLoader.js", ignoreCase = true)
+            val needsGltfInjection = referencesGltfLoader && !hasGltfLoaderScript
+            val usesWebGl = Safe3dSupport.isWebGlHtml(htmlDocument)
             val hasWebGlShim = htmlDocument.contains("__tfWebGlPatched")
+
+            val threeTagMatchForExistingScript = if (hasThreeScript && needsGltfInjection) {
+                THREE_SCRIPT_TAG_REGEX.find(htmlDocument)
+            } else {
+                null
+            }
 
             val headInjections = buildString {
                 if (usesWebGl && !hasWebGlShim) {
-                    append(WEBGL_PRESERVE_BUFFER_SHIM)
+                    append(buildWebGlShim(safe3dTier))
                     append('\n')
                 }
                 if (referencesThree && !hasThreeScript) {
                     append(THREE_JS_SCRIPT_TAG)
                     append('\n')
+                    if (needsGltfInjection) {
+                        append(GLTF_LOADER_SCRIPT_TAG)
+                        append('\n')
+                    }
+                } else if (needsGltfInjection && threeTagMatchForExistingScript == null) {
+                    append(GLTF_LOADER_SCRIPT_TAG)
+                    append('\n')
                 }
             }
-            if (headInjections.isEmpty()) return htmlDocument
 
-            val closeHeadIdx = htmlDocument.indexOf("</head>", ignoreCase = true)
-            if (closeHeadIdx >= 0) {
-                return htmlDocument.substring(0, closeHeadIdx) +
-                    headInjections +
-                    htmlDocument.substring(closeHeadIdx)
+            var result = htmlDocument
+            if (headInjections.isNotEmpty()) {
+                val closeHeadIdx = result.indexOf("</head>", ignoreCase = true)
+                result = if (closeHeadIdx >= 0) {
+                    result.substring(0, closeHeadIdx) +
+                        headInjections +
+                        result.substring(closeHeadIdx)
+                } else {
+                    val bodyOpenIdx = result.indexOf("<body", ignoreCase = true)
+                    if (bodyOpenIdx >= 0) {
+                        result.substring(0, bodyOpenIdx) +
+                            "<head>\n$headInjections</head>\n" +
+                            result.substring(bodyOpenIdx)
+                    } else {
+                        "$headInjections$result"
+                    }
+                }
             }
 
-            val bodyOpenIdx = htmlDocument.indexOf("<body", ignoreCase = true)
-            if (bodyOpenIdx >= 0) {
-                return htmlDocument.substring(0, bodyOpenIdx) +
-                    "<head>\n$headInjections</head>\n" +
-                    htmlDocument.substring(bodyOpenIdx)
+            if (hasThreeScript && needsGltfInjection && threeTagMatchForExistingScript != null) {
+                val matchInResult = THREE_SCRIPT_TAG_REGEX.find(result)
+                if (matchInResult != null) {
+                    val insertPos = matchInResult.range.last + 1
+                    result = result.substring(0, insertPos) +
+                        "\n$GLTF_LOADER_SCRIPT_TAG" +
+                        result.substring(insertPos)
+                }
             }
 
-            return "$headInjections$htmlDocument"
+            return result
+        }
+
+        fun ensureSlowWholeDocumentDrawEnabled() {
+            if (!slowWholeDocEnabled) {
+                runCatching { WebView.enableSlowWholeDocumentDraw() }
+                slowWholeDocEnabled = true
+            }
         }
 
         @SuppressLint("SetJavaScriptEnabled")
@@ -175,18 +316,45 @@ class WebViewFrameRenderer private constructor(
             height: Int = 1920,
             sceneDurationsSec: List<Double> = emptyList(),
             aspectRatioKey: String = "",
-            episodeJson: String = ""
+            episodeJson: String = "",
+            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
         ): WebViewFrameRenderer = withContext(Dispatchers.Main.immediate) {
-            if (!slowWholeDocEnabled) {
-                runCatching { WebView.enableSlowWholeDocumentDraw() }
-                slowWholeDocEnabled = true
-            }
+            ensureSlowWholeDocumentDrawEnabled()
 
-            val renderer = WebViewFrameRenderer(width, height)
-            renderer.initializeOnMain(context, htmlDocument, sceneDurationsSec, aspectRatioKey, episodeJson)
+            val isWebGl = Safe3dSupport.isWebGlHtml(htmlDocument)
+            val renderer = WebViewFrameRenderer(width, height).apply {
+                this.appContext = context.applicationContext
+                this.rawHtmlDocument = htmlDocument
+                this.initSceneDurationsSec = sceneDurationsSec
+                this.initAspectRatioKey = aspectRatioKey
+                this.initEpisodeJson = episodeJson
+                this.safe3dTier = safe3dTier
+                this.isWebGlDoc = isWebGl
+            }
+            renderer.initializeOnMain(
+                context = context,
+                htmlDocument = htmlDocument,
+                sceneDurationsSec = sceneDurationsSec,
+                aspectRatioKey = aspectRatioKey,
+                episodeJson = episodeJson,
+                safe3dTier = safe3dTier
+            )
             renderer
         }
     }
+
+    private var appContext: Context? = null
+    private var rawHtmlDocument: String = ""
+    private var initSceneDurationsSec: List<Double> = emptyList()
+    private var initAspectRatioKey: String = ""
+    private var initEpisodeJson: String = ""
+    var safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
+        private set
+    var isWebGlDoc: Boolean = false
+        private set
+
+    private var contextLossRecoveriesUsed = 0
+    private var consecutivePixelCopyFailures = 0
 
     private var webView: WebView? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -201,15 +369,17 @@ class WebViewFrameRenderer private constructor(
     private val recentJsErrors = ArrayDeque<String>(MAX_RECENT_JS_ERRORS)
 
     fun recordJsError(message: String) {
-        val clean = message.replace('\n', ' ').trim()
-        if (clean.isEmpty()) return
+        val rawClean = message.replace('\n', ' ').trim()
+        if (rawClean.isEmpty()) return
+        val guided = Safe3dSupport.detectThreeJsRuntimeErrorGuidance(rawClean) ?: rawClean
         synchronized(jsErrorLock) {
             if (recentJsErrors.size >= MAX_RECENT_JS_ERRORS) {
                 recentJsErrors.removeFirst()
             }
-            recentJsErrors.addLast(clean)
+            recentJsErrors.addLast(guided)
         }
-        Log.w(TAG, clean)
+        Log.w(TAG, guided)
+        DiagnosticLogBuffer.record("WEBVIEW_JS", guided, isError = true)
     }
 
     fun getRecentJsErrors(): List<String> = synchronized(jsErrorLock) {
@@ -229,10 +399,11 @@ class WebViewFrameRenderer private constructor(
         htmlDocument: String,
         sceneDurationsSec: List<Double> = emptyList(),
         aspectRatioKey: String = "",
-        episodeJson: String = ""
+        episodeJson: String = "",
+        safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
     ) {
         val pageFinished = CompletableDeferred<Unit>()
-        val preparedHtml = prepareHtmlForWebView(htmlDocument)
+        val preparedHtml = prepareHtmlForWebView(htmlDocument, safe3dTier)
 
         // Create hardware-accelerated offscreen VirtualDisplay + Presentation surface
         val displayContext: Context = tryCreateHardwarePresentationContext(context) ?: context
@@ -265,7 +436,10 @@ class WebViewFrameRenderer private constructor(
                             msg.contains("Uncaught", ignoreCase = true) ||
                             msg.contains("TypeError", ignoreCase = true) ||
                             msg.contains("ReferenceError", ignoreCase = true) ||
-                            msg.contains("SyntaxError", ignoreCase = true)
+                            msg.contains("SyntaxError", ignoreCase = true) ||
+                            (level == ConsoleMessage.MessageLevel.WARNING &&
+                                (msg.contains("GLTFLoader", ignoreCase = true) ||
+                                    msg.contains("tf-asset", ignoreCase = true)))
                         ) {
                             recordJsError("Console(L${consoleMessage.lineNumber()}): $msg")
                         }
@@ -278,6 +452,14 @@ class WebViewFrameRenderer private constructor(
                     view: WebView?,
                     request: WebResourceRequest?
                 ): Boolean = true
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    return GlbAssetRepository.interceptWebViewRequest(context, request)
+                        ?: super.shouldInterceptRequest(view, request)
+                }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!pageFinished.isCompleted) {
@@ -310,7 +492,13 @@ class WebViewFrameRenderer private constructor(
                     if (webView === view) {
                         webView = null
                     }
+                    tearDownHardwarePresentation()
                     return true
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                 }
             }
         }
@@ -392,10 +580,29 @@ class WebViewFrameRenderer private constructor(
     }
 
     private suspend fun evaluateJsCapturingErrors(wv: WebView, label: String, js: String): String {
-        val raw = suspendCancellableCoroutine<String?> { cont ->
-            wv.evaluateJavascript(js) { value ->
-                if (cont.isActive) cont.resume(value)
+        if (rendererCrashed || webView !== wv) {
+            throw WebViewRenderProcessGoneException(
+                timeSec = 0.0,
+                recentErrors = getRecentJsErrors(),
+                message = "Nag-crash ang WebView renderer habang nag-e-execute ng $label."
+            )
+        }
+        val raw = withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                wv.evaluateJavascript(js) { value ->
+                    if (cont.isActive) cont.resume(value)
+                }
             }
+        }
+        if (rendererCrashed) {
+            throw WebViewRenderProcessGoneException(
+                timeSec = 0.0,
+                recentErrors = getRecentJsErrors(),
+                message = "Nag-crash ang WebView renderer habang nag-e-execute ng $label."
+            )
+        }
+        if (raw == null) {
+            return "ERR:TIMEOUT"
         }
         val decoded = decodeEvalJsResult(raw)
         if (decoded.startsWith("ERR:")) {
@@ -469,21 +676,40 @@ class WebViewFrameRenderer private constructor(
         wv.layout(0, 0, width, height)
     }
 
-    private suspend fun awaitReadyFlag(wv: WebView) {
-        for (attempt in 0 until 20) {
-            val ready = suspendCancellableCoroutine<Boolean> { cont ->
-                wv.evaluateJavascript(
-                    "Boolean(window.__toonforgeReady) || (document.readyState === 'complete' && (typeof window.seekToTime === 'function' || (document.body && document.body.children.length > 0)))"
-                ) { raw ->
+    private suspend fun evalBooleanExpr(wv: WebView, expr: String): Boolean {
+        return withTimeoutOrNull(800L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                wv.evaluateJavascript(expr) { raw ->
                     if (cont.isActive) cont.resume(raw == "true")
                 }
             }
-            if (ready) return
-            kotlinx.coroutines.delay(25L)
-        }
+        } ?: false
+    }
+
+    private suspend fun awaitReadyFlag(wv: WebView) {
+        awaitReadyFlagWithEvaluator(
+            shouldAbort = { rendererCrashed || webView !== wv },
+            evalIsReadyStrictlyFalse = { evalBooleanExpr(wv, "window.__toonforgeReady === false") },
+            evalIsReadyStrictlyTrue = { evalBooleanExpr(wv, "window.__toonforgeReady === true") },
+            evalFallbackReady = {
+                evalBooleanExpr(
+                    wv,
+                    "Boolean(window.__toonforgeReady) || (document.readyState === 'complete' && (typeof window.seekToTime === 'function' || (document.body && document.body.children.length > 0)))"
+                )
+            },
+            onAsyncModelReady = {
+                DiagnosticLogBuffer.record("TF_ASSET", "Async 3D models ready (window.__toonforgeReady === true)")
+            },
+            onAsyncModelTimeout = {
+                val errSuffix = getRecentJsErrors().takeLast(2).joinToString("; ")
+                val detail = if (errSuffix.isNotBlank()) " | JS: $errSuffix" else ""
+                DiagnosticLogBuffer.record("TF_ASSET", "$MODEL_LOAD_TIMEOUT_MESSAGE$detail", isError = true)
+            }
+        )
     }
 
     private suspend fun awaitNextAnimationFrame(wv: WebView) {
+        if (rendererCrashed || webView !== wv) return
         val token = "raf_${requestCounter.getAndIncrement()}"
         val latch = CompletableDeferred<Unit>()
         pendingRafLatches[token] = latch
@@ -532,7 +758,8 @@ class WebViewFrameRenderer private constructor(
         }
         if (evalResult.startsWith("ERR:THROW:")) {
             pendingRafLatches.remove(token)
-            val jsErr = evalResult.removePrefix("ERR:THROW:").ifBlank { "Unknown JavaScript exception" }
+            val rawJsErr = evalResult.removePrefix("ERR:THROW:").ifBlank { "Unknown JavaScript exception" }
+            val jsErr = Safe3dSupport.detectThreeJsRuntimeErrorGuidance(rawJsErr) ?: rawJsErr
             val errMsg = "May JS error sa window.seekToTime sa t=${formattedSec}s: $jsErr"
             recordJsError(errMsg)
             throw WebViewJsException(
@@ -549,7 +776,141 @@ class WebViewFrameRenderer private constructor(
         pendingRafLatches.remove(token)
     }
 
-    suspend fun renderFrameAt(seconds: Double, targetBitmap: Bitmap): Boolean =
+    suspend fun queryGpuInfo(): WebGlGpuInfo = withContext(Dispatchers.Main.immediate) {
+        val wv = webView
+        if (rendererCrashed || wv == null) return@withContext WebGlGpuInfo()
+        val raw = withTimeoutOrNull(1200L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                wv.evaluateJavascript(
+                    "(function(){try{return JSON.stringify(window.__tfGpuInfo?window.__tfGpuInfo():{hasContext:false});}catch(e){return JSON.stringify({hasContext:false});}})();"
+                ) { v -> if (cont.isActive) cont.resume(v) }
+            }
+        } ?: return@withContext WebGlGpuInfo()
+        val decoded = decodeEvalJsResult(raw)
+        if (decoded.isBlank()) return@withContext WebGlGpuInfo()
+        runCatching {
+            val obj = JSONObject(decoded)
+            WebGlGpuInfo(
+                hasContext = obj.optBoolean("hasContext", false),
+                renderer = obj.optString("renderer", ""),
+                vendor = obj.optString("vendor", ""),
+                version = obj.optString("version", ""),
+                maxTextureSize = obj.optInt("maxTextureSize", 0),
+                drawingBufferWidth = obj.optInt("drawingBufferWidth", 0),
+                drawingBufferHeight = obj.optInt("drawingBufferHeight", 0),
+                contextLost = obj.optBoolean("contextLost", false)
+            )
+        }.getOrDefault(WebGlGpuInfo())
+    }
+
+    suspend fun queryAndResetStats(): WebGlStatsSnapshot = withContext(Dispatchers.Main.immediate) {
+        val wv = webView
+        if (rendererCrashed || wv == null) return@withContext WebGlStatsSnapshot()
+        val raw = withTimeoutOrNull(1200L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                wv.evaluateJavascript(
+                    "(function(){try{var s=window.__tfStats||{drawCalls:0,triangles:0};var out={drawCalls:Number(s.drawCalls)||0,triangles:Number(s.triangles)||0};if(window.__tfResetStats)window.__tfResetStats();return JSON.stringify(out);}catch(e){return '{}';}})();"
+                ) { v -> if (cont.isActive) cont.resume(v) }
+            }
+        } ?: return@withContext WebGlStatsSnapshot()
+        val decoded = decodeEvalJsResult(raw)
+        if (decoded.isBlank()) return@withContext WebGlStatsSnapshot()
+        runCatching {
+            val obj = JSONObject(decoded)
+            WebGlStatsSnapshot(
+                drawCalls = obj.optLong("drawCalls", 0L),
+                triangles = obj.optLong("triangles", 0L)
+            )
+        }.getOrDefault(WebGlStatsSnapshot())
+    }
+
+    private suspend fun isWebGlContextLostOnMain(wv: WebView): Boolean {
+        if (rendererCrashed || webView !== wv) return false
+        val raw = withTimeoutOrNull(800L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                wv.evaluateJavascript("Boolean(window.__tfGlLost)") { v ->
+                    if (cont.isActive) cont.resume(v)
+                }
+            }
+        } ?: return false
+        return raw == "true"
+    }
+
+    /**
+     * Requirement 6: Warm up shader compilation by seeking & rendering t=0 and mid-timeline twice each,
+     * discarding the warm-up frames.
+     */
+    suspend fun warmUpWebGl(midTimeSec: Double) = withContext(Dispatchers.Main.immediate) {
+        if (!isWebGlDoc || rendererCrashed) return@withContext
+        val wv = webView ?: return@withContext
+        val warmupBitmap = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        try {
+            val targets = listOf(0.0, 0.0, midTimeSec.coerceAtLeast(0.1), midTimeSec.coerceAtLeast(0.1))
+            for (t in targets) {
+                currentCoroutineContext().ensureActive()
+                if (rendererCrashed || webView !== wv) break
+                withTimeoutOrNull(Safe3dSupport.WEBGL_FIRST_FRAME_TIMEOUT_MS) {
+                    attemptRenderFrameOnMain(wv, t, warmupBitmap)
+                }
+            }
+            if (rendererCrashed) {
+                throw WebViewRenderProcessGoneException(
+                    timeSec = 0.0,
+                    recentErrors = getRecentJsErrors(),
+                    message = "Nag-crash ang WebView renderer habang nagwa-warm up ng WebGL."
+                )
+            }
+            queryAndResetStats()
+            DiagnosticLogBuffer.record(
+                "3D_WARMUP",
+                "Completed WebGL shader warm-up (t=0 & t=${String.format(java.util.Locale.US, "%.2f", midTimeSec)}s x2, tier=${safe3dTier.shortLabel})"
+            )
+        } finally {
+            runCatching { if (!warmupBitmap.isRecycled) warmupBitmap.recycle() }
+        }
+    }
+
+    private suspend fun reloadAndReapplyHooksOnMain(timeSec: Double): WebView {
+        val ctx = appContext ?: throw WebViewWebGlFailureException(
+            timeSec = timeSec,
+            recentErrors = getRecentJsErrors(),
+            contextLost = true,
+            message = "Nawala ang WebGL context at walang Context para mag-reload."
+        )
+        pendingRafLatches.values.forEach { it.cancel() }
+        pendingRafLatches.clear()
+        val oldWv = webView
+        webView = null
+        if (oldWv != null) {
+            runCatching {
+                (oldWv.parent as? ViewGroup)?.removeView(oldWv)
+                oldWv.stopLoading()
+                oldWv.destroy()
+            }
+        }
+        tearDownHardwarePresentation()
+        rendererCrashed = false
+        initializeOnMain(
+            context = ctx,
+            htmlDocument = rawHtmlDocument,
+            sceneDurationsSec = initSceneDurationsSec,
+            aspectRatioKey = initAspectRatioKey,
+            episodeJson = initEpisodeJson,
+            safe3dTier = safe3dTier
+        )
+        return webView ?: throw WebViewWebGlFailureException(
+            timeSec = timeSec,
+            recentErrors = getRecentJsErrors(),
+            contextLost = true,
+            message = "Nabigo ang pag-recover ng WebGL context matapos i-reload."
+        )
+    }
+
+    suspend fun renderFrameAt(
+        seconds: Double,
+        targetBitmap: Bitmap,
+        isFirstCapturedFrame: Boolean = false
+    ): Boolean =
         withContext(Dispatchers.Main.immediate) {
             currentCoroutineContext().ensureActive()
             val formattedSec = String.format(java.util.Locale.US, "%.2f", seconds.coerceAtLeast(0.0))
@@ -561,16 +922,39 @@ class WebViewFrameRenderer private constructor(
                 )
             }
 
+            val timeoutMs = if (isWebGlDoc && isFirstCapturedFrame) {
+                Safe3dSupport.WEBGL_FIRST_FRAME_TIMEOUT_MS
+            } else {
+                PER_FRAME_TIMEOUT_MS
+            }
+
             var lastAttemptTimedOut = false
             for (attempt in 1..2) {
                 currentCoroutineContext().ensureActive()
-                val wv = webView ?: throw WebViewRenderProcessGoneException(
+                var wv = webView ?: throw WebViewRenderProcessGoneException(
                     timeSec = seconds,
                     recentErrors = getRecentJsErrors(),
                     message = "Nawala ang WebView renderer habang nagre-render sa t=${formattedSec}s."
                 )
 
-                val result = withTimeoutOrNull(PER_FRAME_TIMEOUT_MS) {
+                // Check WebGL context loss BEFORE capture (Requirement 6)
+                if (isWebGlDoc && isWebGlContextLostOnMain(wv)) {
+                    if (contextLossRecoveriesUsed >= Safe3dSupport.MAX_WEBGL_CONTEXT_RECOVERIES) {
+                        throw WebViewWebGlFailureException(
+                            timeSec = seconds,
+                            recentErrors = getRecentJsErrors(),
+                            contextLost = true,
+                            message = "Paulit-ulit na nawala ang WebGL context (${contextLossRecoveriesUsed}x recovery limit) sa t=${formattedSec}s."
+                        )
+                    }
+                    contextLossRecoveriesUsed++
+                    val note = "WebGL context lost sa t=${formattedSec}s — reloading WebView (recovery $contextLossRecoveriesUsed/${Safe3dSupport.MAX_WEBGL_CONTEXT_RECOVERIES})"
+                    recordJsError(note)
+                    DiagnosticLogBuffer.record("3D_RECOVERY", note, isError = true)
+                    wv = reloadAndReapplyHooksOnMain(seconds)
+                }
+
+                val result = withTimeoutOrNull(timeoutMs) {
                     attemptRenderFrameOnMain(wv, seconds, targetBitmap)
                 }
 
@@ -582,16 +966,35 @@ class WebViewFrameRenderer private constructor(
                     )
                 }
 
+                // Check if WebGL context became lost during this frame
+                if (isWebGlDoc && isWebGlContextLostOnMain(wv)) {
+                    if (contextLossRecoveriesUsed >= Safe3dSupport.MAX_WEBGL_CONTEXT_RECOVERIES) {
+                        throw WebViewWebGlFailureException(
+                            timeSec = seconds,
+                            recentErrors = getRecentJsErrors(),
+                            contextLost = true,
+                            message = "Nawala ang WebGL context sa t=${formattedSec}s kahit naka-2 recoveries na."
+                        )
+                    }
+                    contextLossRecoveriesUsed++
+                    val note = "WebGL context lost during capture sa t=${formattedSec}s — reloading (recovery $contextLossRecoveriesUsed/${Safe3dSupport.MAX_WEBGL_CONTEXT_RECOVERIES})"
+                    recordJsError(note)
+                    DiagnosticLogBuffer.record("3D_RECOVERY", note, isError = true)
+                    reloadAndReapplyHooksOnMain(seconds)
+                    continue
+                }
+
                 if (result == true) {
+                    consecutivePixelCopyFailures = 0
                     return@withContext true
                 }
 
                 lastAttemptTimedOut = (result == null)
                 if (attempt == 1) {
                     val note = if (lastAttemptTimedOut) {
-                        "Nag-timeout ang frame (>10s) sa t=${formattedSec}s; nag-retry ulit..."
+                        "Nag-timeout ang frame (>${timeoutMs / 1000}s) sa t=${formattedSec}s; nag-retry ulit..."
                     } else {
-                        "Nabigo ang PixelCopy sa t=${formattedSec}s; nag-retry ulit..."
+                        "Nabigo ang frame capture sa t=${formattedSec}s; nag-retry ulit..."
                     }
                     recordJsError(note)
                     runCatching { wv.invalidate() }
@@ -599,9 +1002,30 @@ class WebViewFrameRenderer private constructor(
             }
 
             val recent = getRecentJsErrors()
-            val errSuffix = recent.lastOrNull()?.let { " Last JS note: $it" }.orEmpty()
+            val rawErr = recent.lastOrNull().orEmpty()
+            val guided = Safe3dSupport.detectThreeJsRuntimeErrorGuidance(rawErr)
+            if (guided != null) {
+                throw WebViewJsException(
+                    timeSec = seconds,
+                    jsError = guided,
+                    recentErrors = recent,
+                    message = guided
+                )
+            }
+
+            if (isWebGlDoc && !lastAttemptTimedOut) {
+                consecutivePixelCopyFailures++
+                throw WebViewWebGlFailureException(
+                    timeSec = seconds,
+                    recentErrors = recent,
+                    pixelCopyFailed = true,
+                    message = "Nabigo ang ${safe3dTier.shortLabel} WebGL frame capture sa t=${formattedSec}s.${rawErr.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}"
+                )
+            }
+
+            val errSuffix = rawErr.takeIf { it.isNotBlank() }?.let { " Last JS note: $it" }.orEmpty()
             val failMsg = if (lastAttemptTimedOut) {
-                "Nag-timeout (10s) ang WebView frame sa t=${formattedSec}s kahit na-retry na.$errSuffix"
+                "Nag-timeout (${timeoutMs / 1000}s) ang WebView frame sa t=${formattedSec}s kahit na-retry na.$errSuffix"
             } else {
                 "Hindi ma-capture ang WebView frame sa t=${formattedSec}s kahit na-retry na.$errSuffix"
             }
@@ -622,6 +1046,18 @@ class WebViewFrameRenderer private constructor(
         // 1. Drive deterministic seekToTime(t) and wait for requestAnimationFrame completion
         seekAndAwaitAnimationFrame(wv, seconds, formattedSec)
         if (rendererCrashed) return false
+
+        // Tier 2 Compatibility capture: read WebGL canvas via toDataURL('image/jpeg', 0.92)
+        if (isWebGlDoc && safe3dTier == Safe3dTier.TIER_2_COMPAT_CAPTURE) {
+            awaitNextAnimationFrame(wv)
+            if (rendererCrashed) return false
+            if (captureViaCanvasToDataUrl(wv, targetBitmap, formattedSec)) {
+                return true
+            }
+            awaitNextAnimationFrame(wv)
+            return captureViaCanvasToDataUrl(wv, targetBitmap, formattedSec)
+        }
+
         wv.invalidate()
         awaitVisualCommit(wv)
         if (rendererCrashed) return false
@@ -660,7 +1096,58 @@ class WebViewFrameRenderer private constructor(
         return true
     }
 
+    private suspend fun captureViaCanvasToDataUrl(
+        wv: WebView,
+        targetBitmap: Bitmap,
+        formattedSec: String
+    ): Boolean {
+        val raw = withTimeoutOrNull(1800L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                wv.evaluateJavascript(
+                    "(function(){try{var c=(window.__tfGl&&window.__tfGl.canvas)||document.querySelector('canvas');if(!c)return '';return c.toDataURL('image/jpeg',0.92);}catch(e){return 'ERR:'+(e&&e.message?e.message:String(e));}})();"
+                ) { value ->
+                    if (cont.isActive) cont.resume(value)
+                }
+            }
+        } ?: run {
+            recordJsError("Tier 2 canvas capture timeout at t=${formattedSec}s")
+            return false
+        }
+        val decodedStr = decodeEvalJsResult(raw)
+        if (decodedStr.startsWith("ERR:")) {
+            recordJsError("Tier 2 toDataURL error: ${decodedStr.removePrefix("ERR:")}")
+            return false
+        }
+        val commaIdx = decodedStr.indexOf(',')
+        if (!decodedStr.startsWith("data:image", ignoreCase = true) || commaIdx < 0) {
+            return false
+        }
+        return runCatching {
+            val b64 = decodedStr.substring(commaIdx + 1)
+            val jpegBytes = Base64.decode(b64, Base64.DEFAULT)
+            val decodedBmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                ?: return false
+            try {
+                val canvas = Canvas(targetBitmap)
+                canvas.drawColor(Color.BLACK)
+                canvas.drawBitmap(
+                    decodedBmp,
+                    null,
+                    Rect(0, 0, targetBitmap.width, targetBitmap.height),
+                    null
+                )
+            } finally {
+                decodedBmp.recycle()
+            }
+            true
+        }.getOrElse { err ->
+            recordJsError("Tier 2 bitmap decode failed at t=${formattedSec}s: ${err.message}")
+            false
+        }
+    }
+
     private suspend fun awaitVisualCommit(wv: WebView) {
+        if (rendererCrashed || webView !== wv) return
         withTimeoutOrNull(400L) {
             suspendCancellableCoroutine<Unit> { cont ->
                 val reqId = requestCounter.getAndIncrement()
@@ -709,6 +1196,10 @@ class WebViewFrameRenderer private constructor(
             Log.e(TAG, "PixelCopy.request timed out at t=${formattedSec}s")
             false
         }
+    }
+
+    suspend fun closeAsync() = withContext(NonCancellable + Dispatchers.Main.immediate) {
+        close()
     }
 
     override fun close() {

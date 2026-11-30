@@ -813,6 +813,121 @@ enum class CaptionStylePreset(
     }
 }
 
+enum class Safe3dMode(
+    val storageKey: String,
+    val displayName: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    AUTO(
+        storageKey = "auto",
+        displayName = "Auto (3D Doctor)",
+        shortLabel = "Auto",
+        subtitle = "Uses highest tier verified by 3D Doctor for this phone"
+    ),
+    TIER_0(
+        storageKey = "tier_0",
+        displayName = "Tier 0 • Standard",
+        shortLabel = "Tier 0",
+        subtitle = "Full WebGL + PixelCopy capture (default)"
+    ),
+    TIER_1(
+        storageKey = "tier_1",
+        displayName = "Tier 1 • Safe WebGL",
+        shortLabel = "Tier 1",
+        subtitle = "WebGL1 fallback, antialias off, default GPU preference"
+    ),
+    TIER_2(
+        storageKey = "tier_2",
+        displayName = "Tier 2 • Compatibility",
+        shortLabel = "Tier 2",
+        subtitle = "Safe WebGL + direct canvas capture (no DOM overlays)"
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): Safe3dMode {
+            val clean = raw?.trim()?.lowercase() ?: return AUTO
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean
+            } ?: AUTO
+        }
+    }
+}
+
+enum class Safe3dTier(
+    val level: Int,
+    val storageKey: String,
+    val displayName: String,
+    val shortLabel: String
+) {
+    TIER_0_STANDARD(0, "tier_0", "Tier 0 • Standard WebGL", "Tier 0"),
+    TIER_1_SAFE_WEBGL(1, "tier_1", "Tier 1 • Safe WebGL", "Tier 1"),
+    TIER_2_COMPAT_CAPTURE(2, "tier_2", "Tier 2 • Compatibility Capture", "Tier 2");
+
+    companion object {
+        fun fromRaw(raw: String?): Safe3dTier? {
+            val clean = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean || it.level.toString() == clean
+            }
+        }
+    }
+}
+
+enum class Doctor3dStatus(val displayLabel: String) {
+    UNTESTED("Not Tested"),
+    OK("OK"),
+    NEEDS_SAFE_MODE("Needs Safe Mode"),
+    NOT_SUPPORTED("Not Supported");
+
+    companion object {
+        fun fromRaw(raw: String?): Doctor3dStatus {
+            val clean = raw?.trim()?.uppercase() ?: return UNTESTED
+            return entries.firstOrNull { it.name == clean } ?: UNTESTED
+        }
+    }
+}
+
+data class Doctor3dReport(
+    val status: Doctor3dStatus = Doctor3dStatus.UNTESTED,
+    val recommendedTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD,
+    val tierTested: Safe3dTier = Safe3dTier.TIER_0_STANDARD,
+    val rendererString: String = "",
+    val webGlVersion: String = "",
+    val maxTextureSize: Int = 0,
+    val isSoftwareRenderer: Boolean = false,
+    val avgFrameMs: Double = 0.0,
+    val hasNonBlankFrames: Boolean = false,
+    val framesDiffer: Boolean = false,
+    val contextLost: Boolean = false,
+    val summaryMessage: String = "",
+    val deviceModel: String = "",
+    val androidVersion: String = "",
+    val appVersionCode: Int = 0,
+    val testedAtMs: Long = 0L
+)
+
+data class PreRender3dScanResult(
+    val maxTriangles: Long = 0L,
+    val maxDrawCalls: Long = 0L,
+    val avgSeekMs: Double = 0.0,
+    val avgFrameMs: Double = 0.0,
+    val estimatedTotalCaptureSec: Double = 0.0,
+    val sampleCount: Int = 0,
+    val blankSamplesCount: Int = 0,
+    val rendererString: String = "",
+    val drawingBufferMismatch: Boolean = false,
+    val warnings: List<String> = emptyList()
+)
+
+data class Safe3dFallbackPrompt(
+    val failedTier: Safe3dTier,
+    val suggestedTier: Safe3dTier,
+    val sceneNumber: Int,
+    val reason: String,
+    val batchItemsJson: String
+)
+
 val DEFAULT_SECONDARY_SPEAKERS: List<String> = listOf("cat", "elder", "lola", "secondary")
 
 data class StudioSettings(
@@ -835,7 +950,10 @@ data class StudioSettings(
     val phoneSecondaryVoice: String = "",
     val secondarySpeakerNames: List<String> = DEFAULT_SECONDARY_SPEAKERS,
     val videoQuality: VideoQualityPreset = VideoQualityPreset.HIGH,
-    val captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
+    val captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
+    val safe3dMode: Safe3dMode = Safe3dMode.AUTO,
+    val doctor3dReport: Doctor3dReport? = null,
+    val rememberedDevice3dTier: Safe3dTier? = null
 ) {
     val effectiveTtsBaseUrl: String
         get() = ttsBaseUrl.ifBlank { "https://api.elevenlabs.io" }.replace("\r", "").replace("\n", "").trim()
@@ -900,6 +1018,9 @@ data class GenerationProgress(
     val totalBatchCount: Int = 0,
     val completedBatchCount: Int = 0,
     val fallbackPrompt: TtsFallbackPrompt? = null,
+    val safe3dFallbackPrompt: Safe3dFallbackPrompt? = null,
+    val last3dScanResult: PreRender3dScanResult? = null,
+    val thermalPausedMessage: String? = null,
     val canResume: Boolean = false,
     val warnings: List<String> = emptyList()
 )

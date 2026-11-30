@@ -67,34 +67,40 @@ class VideoGalleryRepository(private val context: Context) {
         val selectionArgs = arrayOf("%$ALBUM_SUBDIR%")
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
-        context.contentResolver.query(
-            collection,
-            projection.toTypedArray(),
-            selection,
-            selectionArgs,
-            sortOrder
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                projection.toTypedArray(),
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                val dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                if (idCol < 0) return@use
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
-                val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-                val name = cursor.getString(nameCol) ?: "toonforge_$id.mp4"
-                val localCover = getLocalCoverFile(name).takeIf { it.exists() && it.length() > 0L }
-                items.add(
-                    SavedVideoItem(
-                        uri = uri,
-                        displayName = name,
-                        durationMs = cursor.getLong(durCol),
-                        sizeBytes = cursor.getLong(sizeCol),
-                        dateAddedSec = cursor.getLong(dateCol),
-                        coverFilePath = localCover?.absolutePath
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                    val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "toonforge_$id.mp4" else "toonforge_$id.mp4"
+                    val durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                    val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    val dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                    val localCover = getLocalCoverFile(name).takeIf { it.exists() && it.length() > 0L }
+                    items.add(
+                        SavedVideoItem(
+                            uri = uri,
+                            displayName = name,
+                            durationMs = durationMs,
+                            sizeBytes = sizeBytes,
+                            dateAddedSec = dateAdded,
+                            coverFilePath = localCover?.absolutePath
+                        )
                     )
-                )
+                }
             }
         }
         items

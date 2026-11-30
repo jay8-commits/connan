@@ -11,6 +11,8 @@ import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.GlbAssetRepository
+import com.example.data.GlbModelAsset
 import com.example.data.SettingsDataStore
 import com.example.data.VideoGalleryRepository
 import com.example.llm.DirectStoryboardParser
@@ -30,6 +32,9 @@ import com.example.model.PipelineStep
 import com.example.model.PointerCallout
 import com.example.model.ProductionMode
 import com.example.model.RenderCheckpointSummary
+import com.example.model.Safe3dFallbackPrompt
+import com.example.model.Safe3dMode
+import com.example.model.Safe3dTier
 import com.example.model.SavedVideoItem
 import com.example.model.SceneScript
 import com.example.model.ScriptSourceMode
@@ -46,7 +51,10 @@ import com.example.model.VideoQualityPreset
 import com.example.model.WordTiming
 import com.example.model.WorldFx
 import com.example.render.CharacterSpriteProcessor
+import com.example.render.Doctor3dRunner
+import com.example.render.Html3dStaticCheckReport
 import com.example.render.RenderHealthUtils
+import com.example.render.Safe3dSupport
 import com.example.service.DiagnosticLogBuffer
 import com.example.service.PipelineProgressBus
 import com.example.service.RenderBatchItem
@@ -62,6 +70,7 @@ import com.example.tts.ElevenLabsTtsProvider
 import com.example.tts.PhoneTtsProvider
 import com.example.tts.TtsProvider
 import com.example.tts.TtsSynthesisRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -69,6 +78,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -90,16 +100,26 @@ data class QueuedRenderUiItem(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val appContext = application.applicationContext
-    private val settingsStore = SettingsDataStore(appContext)
-    private val galleryRepo = VideoGalleryRepository(appContext)
-    private val elevenLabsClient = ElevenLabsClient(appContext)
+    private val appContext = application.applicationContext ?: application
+    private val settingsStore by lazy { SettingsDataStore(appContext) }
+    private val galleryRepo by lazy { VideoGalleryRepository(appContext) }
+    private val glbRepo by lazy { GlbAssetRepository(appContext) }
+    private val elevenLabsClient by lazy { ElevenLabsClient(appContext) }
 
-    val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = StudioSettings()
-    )
+    val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow
+        .catch { err ->
+            DiagnosticLogBuffer.record(
+                step = "SETTINGS",
+                message = "Settings flow error: ${err.message ?: err.javaClass.simpleName}",
+                isError = true
+            )
+            emit(StudioSettings())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = StudioSettings()
+        )
 
     val progress: StateFlow<GenerationProgress> = PipelineProgressBus.progress
 
@@ -159,6 +179,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _testingVoiceProvider = MutableStateFlow<TtsProviderType?>(null)
     val testingVoiceProvider: StateFlow<TtsProviderType?> = _testingVoiceProvider.asStateFlow()
 
+    private val _isRunning3dDoctor = MutableStateFlow(false)
+    val isRunning3dDoctor: StateFlow<Boolean> = _isRunning3dDoctor.asStateFlow()
+
+    private val _doctor3dLiveStatus = MutableStateFlow<String?>(null)
+    val doctor3dLiveStatus: StateFlow<String?> = _doctor3dLiveStatus.asStateFlow()
+
+    private val _glbModels = MutableStateFlow<List<GlbModelAsset>>(emptyList())
+    val glbModels: StateFlow<List<GlbModelAsset>> = _glbModels.asStateFlow()
+
+    private val _isImportingGlb = MutableStateFlow(false)
+    val isImportingGlb: StateFlow<Boolean> = _isImportingGlb.asStateFlow()
+
     private var voiceTestJob: Job? = null
     @Volatile
     private var activeTestTrack: AudioTrack? = null
@@ -201,12 +233,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshVideos()
+        refreshGlbModels()
         viewModelScope.launch(Dispatchers.IO) {
-            RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
-            val cp = RenderCheckpointManager
-                .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
-            _activeCheckpoint.value = cp
-            _availableCheckpoint.value = cp?.toSummary()
+            try {
+                RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
+                val cp = RenderCheckpointManager
+                    .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
+                _activeCheckpoint.value = cp
+                _availableCheckpoint.value = cp?.toSummary()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                DiagnosticLogBuffer.record(
+                    step = "STARTUP",
+                    message = "Startup checkpoint/cleanup failed: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true
+                )
+            }
         }
         viewModelScope.launch {
             settings.collect { st ->
@@ -214,11 +257,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _directScriptText.value = st.directScriptText
                 }
                 directScriptHydrated = true
-                val loaded = withContext(Dispatchers.IO) {
-                    CharacterSpriteProcessor.loadCustomSpritesMap(
-                        paths = st.customSpritePaths,
-                        stickerOutline = st.spriteStickerOutline
+                val loaded = try {
+                    withContext(Dispatchers.IO) {
+                        CharacterSpriteProcessor.loadCustomSpritesMap(
+                            paths = st.customSpritePaths,
+                            stickerOutline = st.spriteStickerOutline
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    DiagnosticLogBuffer.record(
+                        step = "SPRITES",
+                        message = "Failed to load custom sprites: ${e.message ?: e.javaClass.simpleName}",
+                        isError = true
                     )
+                    emptyMap()
                 }
                 allocatedSpriteBitmaps.addAll(loaded.values)
                 _previewCustomSprites.value = loaded
@@ -816,10 +870,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCheckpoint() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cp = RenderCheckpointManager
-                .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
-            _activeCheckpoint.value = cp
-            _availableCheckpoint.value = cp?.toSummary()
+            try {
+                val cp = RenderCheckpointManager
+                    .loadValidCheckpoint(RenderCheckpointManager.getCheckpointDir(appContext))
+                _activeCheckpoint.value = cp
+                _availableCheckpoint.value = cp?.toSummary()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                DiagnosticLogBuffer.record(
+                    step = "CHECKPOINT",
+                    message = "Failed to load checkpoint: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true
+                )
+            }
         }
     }
 
@@ -864,11 +928,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val snap = settings.value
         val curProgress = progress.value
         val secrets = snap.elevenLabsKeys.map { it.key }
-        return DiagnosticLogBuffer.buildDiagnosticReport(
+        val baseReport = DiagnosticLogBuffer.buildDiagnosticReport(
             progress = curProgress,
             providerName = snap.ttsProvider.displayName,
             knownSecrets = secrets
         )
+        val effectiveTier = Safe3dSupport.resolveEffective3dTier(
+            mode = snap.safe3dMode,
+            doctorReport = snap.doctor3dReport,
+            rememberedDeviceTier = snap.rememberedDevice3dTier
+        )
+        val safe3dSummary = buildString {
+            appendLine()
+            appendLine("--- Safe 3D Diagnostics ---")
+            appendLine("3D Mode Setting: ${snap.safe3dMode.displayName} -> Effective: ${effectiveTier.displayName}")
+            snap.rememberedDevice3dTier?.let {
+                appendLine("Remembered Safe Tier: ${it.displayName}")
+            }
+            val doc = snap.doctor3dReport
+            if (doc != null) {
+                appendLine(
+                    "3D Doctor: ${doc.status.displayLabel} | Tier=${doc.recommendedTier.shortLabel} | GPU=${doc.rendererString.ifBlank { "n/a" }} | Avg=${String.format(java.util.Locale.US, "%.0f", doc.avgFrameMs)}ms/f | Software=${doc.isSoftwareRenderer}"
+                )
+            } else {
+                appendLine("3D Doctor: Not tested yet")
+            }
+            curProgress.last3dScanResult?.let { scan ->
+                appendLine(
+                    "Last 3D Scan: maxTris=${scan.maxTriangles}, maxDraws=${scan.maxDrawCalls}, avg=${String.format(java.util.Locale.US, "%.0f", scan.avgFrameMs)}ms/f, est=${String.format(java.util.Locale.US, "%.1f", scan.estimatedTotalCaptureSec)}s, blanks=${scan.blankSamplesCount}/${scan.sampleCount}"
+                )
+            }
+        }.trimEnd()
+        return baseReport + safe3dSummary
     }
 
     fun refreshVideos() {
@@ -876,6 +967,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingVideos.value = true
             try {
                 _savedVideos.value = galleryRepo.querySavedVideos()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                DiagnosticLogBuffer.record(
+                    step = "GALLERY",
+                    message = "Failed to query saved videos: ${e.message ?: e.javaClass.simpleName}",
+                    isError = true
+                )
             } finally {
                 _isLoadingVideos.value = false
             }
@@ -1273,6 +1372,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val items = VideoGenerationService.deserializeBatchItemsFromJson(prompt.batchItemsJson)
                 .map { it.copy(ttsProviderOverride = chosenProvider) }
+            if (items.isEmpty()) {
+                showMessage("Unable to restart render queue.")
+                return@launch
+            }
+            val queueFile = writeBatchQueueFile(items)
+            val intent = Intent(appContext, VideoGenerationService::class.java).apply {
+                action = VideoGenerationService.ACTION_START
+                putExtra(VideoGenerationService.EXTRA_BATCH_QUEUE_FILE, queueFile.absolutePath)
+            }
+            ContextCompat.startForegroundService(appContext, intent)
+        }
+    }
+
+    fun setSafe3dMode(mode: Safe3dMode) {
+        viewModelScope.launch {
+            settingsStore.setSafe3dMode(mode)
+        }
+    }
+
+    fun run3dDoctor(tierOverride: Safe3dTier? = null) {
+        if (_isRunning3dDoctor.value) return
+        viewModelScope.launch {
+            _isRunning3dDoctor.value = true
+            _doctor3dLiveStatus.value = "Starting 3D Doctor..."
+            try {
+                val report = Doctor3dRunner.runDoctor(
+                    context = appContext,
+                    requestedTier = tierOverride,
+                    onStatus = { status -> _doctor3dLiveStatus.value = status }
+                )
+                settingsStore.saveDoctor3dReport(report)
+                _doctor3dLiveStatus.value = report.summaryMessage
+                showMessage(report.summaryMessage)
+            } catch (e: Exception) {
+                val msg = "3D Doctor error: ${e.message ?: "Unknown error"}"
+                _doctor3dLiveStatus.value = msg
+                showMessage(msg)
+            } finally {
+                _isRunning3dDoctor.value = false
+            }
+        }
+    }
+
+    fun inspectStatic3dHtml(scriptText: String): Html3dStaticCheckReport {
+        val dir = runCatching { glbRepo.assetsDir() }.getOrNull()
+        return Safe3dSupport.runStatic3dHtmlChecks(scriptText, tfAssetsDir = dir)
+    }
+
+    fun refreshGlbModels() {
+        viewModelScope.launch {
+            _glbModels.value = withContext(Dispatchers.IO) {
+                runCatching { glbRepo.listModels() }.getOrElse { emptyList() }
+            }
+        }
+    }
+
+    fun importGlbModel(uri: Uri) {
+        if (_isImportingGlb.value) return
+        viewModelScope.launch {
+            _isImportingGlb.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    glbRepo.importGlbFromUri(uri)
+                }
+                result.onSuccess { asset ->
+                    _glbModels.value = withContext(Dispatchers.IO) { glbRepo.listModels() }
+                    showMessage("Imported ${asset.fileName} (${com.example.render.GlbBinaryParser.formatBytes(asset.fileSizeBytes)})")
+                }.onFailure { err ->
+                    showMessage(err.message ?: "Failed to import .glb model")
+                }
+            } finally {
+                _isImportingGlb.value = false
+            }
+        }
+    }
+
+    fun deleteGlbModel(fileName: String) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                runCatching { glbRepo.deleteModel(fileName) }.getOrDefault(false)
+            }
+            if (deleted) {
+                _glbModels.value = withContext(Dispatchers.IO) { glbRepo.listModels() }
+                showMessage("Deleted $fileName")
+            } else {
+                showMessage("Could not delete $fileName")
+            }
+        }
+    }
+
+    fun dismissSafe3dFallbackPrompt() {
+        PipelineProgressBus.update { cur ->
+            cur.copy(safe3dFallbackPrompt = null)
+        }
+    }
+
+    fun retryWithSafe3dTier(prompt: Safe3dFallbackPrompt) {
+        PipelineProgressBus.update { cur ->
+            cur.copy(
+                safe3dFallbackPrompt = null,
+                step = PipelineStep.IDLE,
+                errorMessage = null,
+                statusMessage = "Retrying in Safe 3D mode (${prompt.suggestedTier.shortLabel})..."
+            )
+        }
+        viewModelScope.launch {
+            settingsStore.setRememberedDevice3dTier(prompt.suggestedTier)
+            val items = VideoGenerationService.deserializeBatchItemsFromJson(prompt.batchItemsJson)
+                .map { it.copy(safe3dTierOverride = prompt.suggestedTier) }
             if (items.isEmpty()) {
                 showMessage("Unable to restart render queue.")
                 return@launch

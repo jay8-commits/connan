@@ -88,6 +88,7 @@ import com.example.llm.DirectStoryboardParser
 import com.example.model.PipelineStep
 import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
+import com.example.render.Safe3dSupport
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCoralDark
@@ -119,6 +120,21 @@ fun StudioScreen(
     val aspectRatio by viewModel.aspectRatio.collectAsStateWithLifecycle()
     val stagedRenderQueue by viewModel.stagedRenderQueue.collectAsStateWithLifecycle()
     val availableCheckpoint by viewModel.availableCheckpoint.collectAsStateWithLifecycle()
+    val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
+    val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
+    val glbModels by viewModel.glbModels.collectAsStateWithLifecycle()
+    var show3dDoctorDialog by remember { mutableStateOf(false) }
+
+    val static3dReport = remember(directScriptText, glbModels) {
+        viewModel.inspectStatic3dHtml(directScriptText)
+    }
+    val resolved3dTier = remember(settings.safe3dMode, settings.doctor3dReport, settings.rememberedDevice3dTier) {
+        Safe3dSupport.resolveEffective3dTier(
+            mode = settings.safe3dMode,
+            doctorReport = settings.doctor3dReport,
+            rememberedDeviceTier = settings.rememberedDevice3dTier
+        )
+    }
 
     var voiceInput by remember(settings.selectedVoiceId) {
         mutableStateOf(settings.selectedVoiceId)
@@ -189,6 +205,15 @@ fun StudioScreen(
                 onOpenPreview = onOpenPreviewTab,
                 onClear = { viewModel.updateDirectScriptText("") }
             )
+
+            if (static3dReport.isWebGl) {
+                Static3dHtmlCheckCard(
+                    staticReport = static3dReport,
+                    activeTier = resolved3dTier,
+                    lastScanResult = progress.last3dScanResult,
+                    onOpen3dDoctor = { show3dDoctorDialog = true }
+                )
+            }
 
             // Format & Dual Voices Selector
             Card(
@@ -630,6 +655,17 @@ fun StudioScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (show3dDoctorDialog) {
+        Doctor3dDialog(
+            report = settings.doctor3dReport,
+            rememberedTier = settings.rememberedDevice3dTier,
+            isRunning = isRunning3dDoctor,
+            liveStatus = doctor3dLiveStatus,
+            onRunDoctor = { tier -> viewModel.run3dDoctor(tierOverride = tier) },
+            onDismiss = { show3dDoctorDialog = false }
+        )
     }
 }
 
@@ -1247,6 +1283,29 @@ private fun PipelineProgressCard(
                 color = if (progress.step == PipelineStep.COMPLETED) ForgeMint else ForgeCoral,
                 trackColor = StudioSurfaceHighlight
             )
+
+            if (!progress.thermalPausedMessage.isNullOrBlank()) {
+                Surface(
+                    color = ForgeCoral.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ForgeCoral.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("thermal_cooling_banner")
+                ) {
+                    Text(
+                        text = progress.thermalPausedMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = ForgeAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            progress.last3dScanResult?.let { scan ->
+                PreRenderScanSummaryBox(scan = scan)
+            }
 
             if (progress.warnings.isNotEmpty()) {
                 Surface(

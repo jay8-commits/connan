@@ -2,28 +2,36 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.CaptionStylePreset
 import com.example.model.DEFAULT_SECONDARY_SPEAKERS
+import com.example.model.Doctor3dReport
+import com.example.model.Doctor3dStatus
 import com.example.model.ElevenLabsKeyEntry
 import com.example.model.PronunciationEntry
+import com.example.model.Safe3dMode
+import com.example.model.Safe3dTier
 import com.example.model.StudioSettings
 import com.example.model.TtsProviderType
 import com.example.model.VideoQualityPreset
 import com.example.tts.EdgeTtsConstants
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
 val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "toonforge_settings"
+    name = "toonforge_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 typealias SettingsRepository = SettingsDataStore
@@ -51,37 +59,47 @@ class SettingsDataStore(private val context: Context) {
         val SECONDARY_SPEAKERS_JSON = stringPreferencesKey("secondary_speakers_json")
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val CAPTION_STYLE = stringPreferencesKey("caption_style")
+        val SAFE_3D_MODE = stringPreferencesKey("safe_3d_mode")
+        val DOCTOR_3D_REPORT_JSON = stringPreferencesKey("doctor_3d_report_json")
+        val REMEMBERED_3D_TIER = stringPreferencesKey("remembered_3d_tier")
     }
 
     private fun cleanCredential(raw: String?): String =
         raw.orEmpty().replace("\r", "").replace("\n", "").trim()
 
-    val settingsFlow: Flow<StudioSettings> = context.settingsDataStore.data.map { prefs ->
-        StudioSettings(
-            elevenLabsKeys = parseElevenLabsKeys(prefs[Keys.ELEVENLABS_KEYS_JSON]),
-            selectedVoiceId = cleanCredential(prefs[Keys.SELECTED_VOICE_ID]).ifBlank { "N2IVS1w4EtoT3dr4eOWO" },
-            secondaryVoiceId = cleanCredential(prefs[Keys.SECONDARY_VOICE_ID]),
-            ttsBaseUrl = cleanCredential(prefs[Keys.TTS_BASE_URL]).ifBlank { "https://api.elevenlabs.io" },
-            ttsModelId = cleanCredential(prefs[Keys.TTS_MODEL_ID]).ifBlank { "eleven_v4" },
-            directScriptText = prefs[Keys.DIRECT_SCRIPT_TEXT] ?: "",
-            customSpritePaths = parseSpritePaths(prefs[Keys.CUSTOM_SPRITE_PATHS_JSON]),
-            spriteStickerOutline = prefs[Keys.SPRITE_STICKER_OUTLINE] ?: true,
-            customBgmPath = prefs[Keys.CUSTOM_BGM_PATH] ?: "",
-            customBgmName = prefs[Keys.CUSTOM_BGM_NAME] ?: "",
-            pronunciationDictionary = parsePronunciationDict(prefs[Keys.PRONUNCIATION_DICT_JSON]),
-            narrationSpeed = (prefs[Keys.NARRATION_SPEED] ?: 1.0f).coerceIn(0.85f, 1.15f),
-            ttsProvider = TtsProviderType.fromRaw(prefs[Keys.TTS_PROVIDER]),
-            edgePrimaryVoice = cleanCredential(prefs[Keys.EDGE_PRIMARY_VOICE])
-                .ifBlank { EdgeTtsConstants.DEFAULT_PRIMARY_VOICE },
-            edgeSecondaryVoice = cleanCredential(prefs[Keys.EDGE_SECONDARY_VOICE])
-                .ifBlank { EdgeTtsConstants.DEFAULT_SECONDARY_VOICE },
-            phonePrimaryVoice = cleanCredential(prefs[Keys.PHONE_PRIMARY_VOICE]),
-            phoneSecondaryVoice = cleanCredential(prefs[Keys.PHONE_SECONDARY_VOICE]),
-            secondarySpeakerNames = parseSecondarySpeakers(prefs[Keys.SECONDARY_SPEAKERS_JSON]),
-            videoQuality = VideoQualityPreset.fromRaw(prefs[Keys.VIDEO_QUALITY]),
-            captionStyle = CaptionStylePreset.fromRaw(prefs[Keys.CAPTION_STYLE])
-        )
-    }
+    val settingsFlow: Flow<StudioSettings> = context.settingsDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            runCatching {
+                StudioSettings(
+                    elevenLabsKeys = parseElevenLabsKeys(prefs[Keys.ELEVENLABS_KEYS_JSON]),
+                    selectedVoiceId = cleanCredential(prefs[Keys.SELECTED_VOICE_ID]).ifBlank { "N2IVS1w4EtoT3dr4eOWO" },
+                    secondaryVoiceId = cleanCredential(prefs[Keys.SECONDARY_VOICE_ID]),
+                    ttsBaseUrl = cleanCredential(prefs[Keys.TTS_BASE_URL]).ifBlank { "https://api.elevenlabs.io" },
+                    ttsModelId = cleanCredential(prefs[Keys.TTS_MODEL_ID]).ifBlank { "eleven_v4" },
+                    directScriptText = prefs[Keys.DIRECT_SCRIPT_TEXT] ?: "",
+                    customSpritePaths = parseSpritePaths(prefs[Keys.CUSTOM_SPRITE_PATHS_JSON]),
+                    spriteStickerOutline = prefs[Keys.SPRITE_STICKER_OUTLINE] ?: true,
+                    customBgmPath = prefs[Keys.CUSTOM_BGM_PATH] ?: "",
+                    customBgmName = prefs[Keys.CUSTOM_BGM_NAME] ?: "",
+                    pronunciationDictionary = parsePronunciationDict(prefs[Keys.PRONUNCIATION_DICT_JSON]),
+                    narrationSpeed = (prefs[Keys.NARRATION_SPEED] ?: 1.0f).coerceIn(0.85f, 1.15f),
+                    ttsProvider = TtsProviderType.fromRaw(prefs[Keys.TTS_PROVIDER]),
+                    edgePrimaryVoice = cleanCredential(prefs[Keys.EDGE_PRIMARY_VOICE])
+                        .ifBlank { EdgeTtsConstants.DEFAULT_PRIMARY_VOICE },
+                    edgeSecondaryVoice = cleanCredential(prefs[Keys.EDGE_SECONDARY_VOICE])
+                        .ifBlank { EdgeTtsConstants.DEFAULT_SECONDARY_VOICE },
+                    phonePrimaryVoice = cleanCredential(prefs[Keys.PHONE_PRIMARY_VOICE]),
+                    phoneSecondaryVoice = cleanCredential(prefs[Keys.PHONE_SECONDARY_VOICE]),
+                    secondarySpeakerNames = parseSecondarySpeakers(prefs[Keys.SECONDARY_SPEAKERS_JSON]),
+                    videoQuality = VideoQualityPreset.fromRaw(prefs[Keys.VIDEO_QUALITY]),
+                    captionStyle = CaptionStylePreset.fromRaw(prefs[Keys.CAPTION_STYLE]),
+                    safe3dMode = Safe3dMode.fromRaw(prefs[Keys.SAFE_3D_MODE]),
+                    doctor3dReport = parseDoctor3dReport(prefs[Keys.DOCTOR_3D_REPORT_JSON]),
+                    rememberedDevice3dTier = Safe3dTier.fromRaw(prefs[Keys.REMEMBERED_3D_TIER])
+                )
+            }.getOrElse { StudioSettings() }
+        }
 
     suspend fun getSnapshot(): StudioSettings = settingsFlow.first()
 
@@ -294,6 +312,28 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun setSafe3dMode(mode: Safe3dMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SAFE_3D_MODE] = mode.storageKey
+        }
+    }
+
+    suspend fun saveDoctor3dReport(report: Doctor3dReport) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DOCTOR_3D_REPORT_JSON] = serializeDoctor3dReport(report)
+        }
+    }
+
+    suspend fun setRememberedDevice3dTier(tier: Safe3dTier?) {
+        context.settingsDataStore.edit { prefs ->
+            if (tier == null) {
+                prefs.remove(Keys.REMEMBERED_3D_TIER)
+            } else {
+                prefs[Keys.REMEMBERED_3D_TIER] = tier.storageKey
+            }
+        }
+    }
+
     private fun parseElevenLabsKeys(json: String?): List<ElevenLabsKeyEntry> {
         if (json.isNullOrBlank()) return emptyList()
         return try {
@@ -426,5 +466,53 @@ class SettingsDataStore(private val context: Context) {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         return arr.toString()
+    }
+
+    private fun serializeDoctor3dReport(report: Doctor3dReport): String {
+        return JSONObject().apply {
+            put("status", report.status.name)
+            put("recommendedTier", report.recommendedTier.storageKey)
+            put("tierTested", report.tierTested.storageKey)
+            put("rendererString", report.rendererString)
+            put("webGlVersion", report.webGlVersion)
+            put("maxTextureSize", report.maxTextureSize)
+            put("isSoftwareRenderer", report.isSoftwareRenderer)
+            put("avgFrameMs", report.avgFrameMs)
+            put("hasNonBlankFrames", report.hasNonBlankFrames)
+            put("framesDiffer", report.framesDiffer)
+            put("contextLost", report.contextLost)
+            put("summaryMessage", report.summaryMessage)
+            put("deviceModel", report.deviceModel)
+            put("androidVersion", report.androidVersion)
+            put("appVersionCode", report.appVersionCode)
+            put("testedAtMs", report.testedAtMs)
+        }.toString()
+    }
+
+    private fun parseDoctor3dReport(raw: String?): Doctor3dReport? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            Doctor3dReport(
+                status = Doctor3dStatus.fromRaw(obj.optString("status", "")),
+                recommendedTier = Safe3dTier.fromRaw(obj.optString("recommendedTier", ""))
+                    ?: Safe3dTier.TIER_0_STANDARD,
+                tierTested = Safe3dTier.fromRaw(obj.optString("tierTested", ""))
+                    ?: Safe3dTier.TIER_0_STANDARD,
+                rendererString = obj.optString("rendererString", ""),
+                webGlVersion = obj.optString("webGlVersion", ""),
+                maxTextureSize = obj.optInt("maxTextureSize", 0),
+                isSoftwareRenderer = obj.optBoolean("isSoftwareRenderer", false),
+                avgFrameMs = obj.optDouble("avgFrameMs", 0.0),
+                hasNonBlankFrames = obj.optBoolean("hasNonBlankFrames", false),
+                framesDiffer = obj.optBoolean("framesDiffer", false),
+                contextLost = obj.optBoolean("contextLost", false),
+                summaryMessage = obj.optString("summaryMessage", ""),
+                deviceModel = obj.optString("deviceModel", ""),
+                androidVersion = obj.optString("androidVersion", ""),
+                appVersionCode = obj.optInt("appVersionCode", 0),
+                testedAtMs = obj.optLong("testedAtMs", 0L)
+            )
+        }.getOrNull()
     }
 }

@@ -27,10 +27,12 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -54,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.screens.ModelsScreen
 import com.example.ui.screens.PreviewScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StudioScreen
@@ -162,6 +165,65 @@ fun ToonForgeApp(
         )
     }
 
+    progress.safe3dFallbackPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSafe3dFallbackPrompt() },
+            containerColor = StudioSurface,
+            title = {
+                Text(
+                    text = "3D Render Failed (${prompt.failedTier.shortLabel})",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Nagka-problema ang 3D rendering sa scene ${prompt.sceneNumber}. Gusto mo bang i-retry gamit ang ${prompt.suggestedTier.displayName} (at tandaan ito para sa device na ito)?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = prompt.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Button(
+                        onClick = { viewModel.retryWithSafe3dTier(prompt) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("safe_3d_retry_button")
+                    ) {
+                        Text(
+                            text = "Retry in Safe 3D mode (${prompt.suggestedTier.shortLabel})",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticLogText()))
+                        viewModel.notifyMessage("Copied diagnostic log (no API keys included)")
+                    },
+                    modifier = Modifier.testTag("safe_3d_copy_log_button")
+                ) {
+                    Text("Copy log")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissSafe3dFallbackPrompt() },
+                    modifier = Modifier.testTag("safe_3d_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = StudioObsidian,
@@ -214,11 +276,27 @@ fun ToonForgeApp(
                     selected = selectedTab == 2,
                     onClick = {
                         selectedTab = 2
+                        viewModel.refreshGlbModels()
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = if (selectedTab == 2) Icons.Rounded.ViewInAr else Icons.Outlined.ViewInAr,
+                            contentDescription = "Models"
+                        )
+                    },
+                    label = { Text("Models") },
+                    colors = navColors,
+                    modifier = Modifier.testTag("nav_tab_models")
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = {
+                        selectedTab = 3
                         viewModel.refreshVideos()
                     },
                     icon = {
                         Icon(
-                            imageVector = if (selectedTab == 2) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary,
+                            imageVector = if (selectedTab == 3) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary,
                             contentDescription = "Videos"
                         )
                     },
@@ -227,11 +305,11 @@ fun ToonForgeApp(
                     modifier = Modifier.testTag("nav_tab_videos")
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
                     icon = {
                         Icon(
-                            imageVector = if (selectedTab == 3) Icons.Rounded.Settings else Icons.Outlined.Settings,
+                            imageVector = if (selectedTab == 4) Icons.Rounded.Settings else Icons.Outlined.Settings,
                             contentDescription = "Settings"
                         )
                     },
@@ -252,11 +330,11 @@ fun ToonForgeApp(
                 0 -> StudioScreen(
                     viewModel = viewModel,
                     onOpenVideosTab = {
-                        selectedTab = 2
+                        selectedTab = 3
                         viewModel.refreshVideos()
                     },
                     onOpenSettingsTab = {
-                        selectedTab = 3
+                        selectedTab = 4
                     },
                     onOpenPreviewTab = {
                         selectedTab = 1
@@ -266,8 +344,9 @@ fun ToonForgeApp(
                     viewModel = viewModel,
                     onOpenStudioTab = { selectedTab = 0 }
                 )
-                2 -> VideosScreen(viewModel = viewModel)
-                3 -> SettingsScreen(viewModel = viewModel)
+                2 -> ModelsScreen(viewModel = viewModel)
+                3 -> VideosScreen(viewModel = viewModel)
+                4 -> SettingsScreen(viewModel = viewModel)
             }
         }
     }

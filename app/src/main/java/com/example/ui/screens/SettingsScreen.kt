@@ -117,6 +117,9 @@ fun SettingsScreen(
     val isLoadingPhoneVoices by viewModel.isLoadingPhoneVoices.collectAsStateWithLifecycle()
     val phoneVoiceLoadError by viewModel.phoneVoiceLoadError.collectAsStateWithLifecycle()
     val testingVoiceProvider by viewModel.testingVoiceProvider.collectAsStateWithLifecycle()
+    val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
+    val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
+    var show3dDoctorDialog by remember { mutableStateOf(false) }
 
     fun cleanInput(raw: String): String =
         raw.replace("\r", "").replace("\n", "").trim()
@@ -767,6 +770,18 @@ fun SettingsScreen(
                 onSelectCaptionStyle = { viewModel.setCaptionStyle(it) }
             )
 
+            // 3B. SAFE 3D MODE & 3D DOCTOR
+            Safe3dSettingsCard(
+                selectedMode = settings.safe3dMode,
+                doctorReport = settings.doctor3dReport,
+                rememberedTier = settings.rememberedDevice3dTier,
+                isRunningDoctor = isRunning3dDoctor,
+                liveDoctorStatus = doctor3dLiveStatus,
+                onSelectMode = { viewModel.setSafe3dMode(it) },
+                onRunDoctor = { viewModel.run3dDoctor() },
+                onOpenDoctorDialog = { show3dDoctorDialog = true }
+            )
+
             // 4. EDITABLE SECONDARY SPEAKER MAP (Applies to every provider)
             SecondarySpeakerMapCard(
                 speakers = settings.secondarySpeakerNames,
@@ -813,6 +828,17 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (show3dDoctorDialog) {
+        Doctor3dDialog(
+            report = settings.doctor3dReport,
+            rememberedTier = settings.rememberedDevice3dTier,
+            isRunning = isRunning3dDoctor,
+            liveStatus = doctor3dLiveStatus,
+            onRunDoctor = { tier -> viewModel.run3dDoctor(tierOverride = tier) },
+            onDismiss = { show3dDoctorDialog = false }
+        )
     }
 }
 

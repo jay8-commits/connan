@@ -25,6 +25,7 @@ import com.example.model.CaptionStylePreset
 import com.example.model.ProductionMode
 import com.example.model.TimelineScene
 import com.example.service.CheckpointSegment
+import com.example.service.DiagnosticLogBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -34,9 +35,12 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
+
+class ThermalCheckpointStopException(message: String) : RuntimeException(message)
 
 data class ExportResult(
     val mediaStoreUri: Uri,
@@ -131,7 +135,9 @@ class DeterministicVideoExporter(
         onWarning: ((String) -> Unit)? = null,
         sceneStartMs: List<Double> = emptyList(),
         sceneEndMs: List<Double> = emptyList(),
-        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
+        isWebGlScene: Boolean = false,
+        onThermalCheck: (suspend (framesProcessedInRun: Int) -> Unit)? = null
     ): ExportResult = withContext(Dispatchers.Default) {
         val totalFrames = ceil((totalDurationMs / 1000.0) * VIDEO_FPS).toInt().coerceAtLeast(30)
         val segmentStorageDir = checkpointDir ?: tempCacheDir
@@ -208,7 +214,9 @@ class DeterministicVideoExporter(
                         onWarning = onWarning,
                         sceneStartMs = sceneStartMs,
                         sceneEndMs = sceneEndMs,
-                        captionStyle = captionStyle
+                        captionStyle = captionStyle,
+                        isWebGlScene = isWebGlScene,
+                        onThermalCheck = onThermalCheck
                     )
                     if (cover != null) {
                         capturedCoverBitmap = cover
@@ -217,6 +225,10 @@ class DeterministicVideoExporter(
                     break
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (thermalStop: ThermalCheckpointStopException) {
+                    throw thermalStop
+                } catch (wvWebGlErr: WebViewWebGlFailureException) {
+                    throw wvWebGlErr
                 } catch (wvErr: WebViewRenderProcessGoneException) {
                     throw wvErr
                 } catch (wvJsErr: WebViewJsException) {
@@ -265,7 +277,7 @@ class DeterministicVideoExporter(
 
             coroutineContext.ensureActive()
             onMuxProgress("Verifying exported MP4 file...")
-            verifyMuxedMp4(finalTempMp4File, totalDurationMs.toLong())
+            verifyMuxedMp4(finalTempMp4File, totalDurationMs.toLong(), onWarning = onWarning)
 
             coroutineContext.ensureActive()
             onMuxProgress("Saving MP4 to Gallery (MediaStore)...")
@@ -331,7 +343,9 @@ class DeterministicVideoExporter(
         onWarning: ((String) -> Unit)?,
         sceneStartMs: List<Double>,
         sceneEndMs: List<Double>,
-        captionStyle: CaptionStylePreset
+        captionStyle: CaptionStylePreset,
+        isWebGlScene: Boolean,
+        onThermalCheck: (suspend (framesProcessedInRun: Int) -> Unit)?
     ): Bitmap? {
         var coverBitmap = existingCover
         val anomalyTracker = FrameAnomalyTracker(
@@ -339,6 +353,8 @@ class DeterministicVideoExporter(
             fps = VIDEO_FPS,
             warningStreakSeconds = 3.0
         )
+        var framesProcessedInRun = 0
+        var consecutiveWebGlBlankSamples = 0
 
         val frameBitmap = Bitmap.createBitmap(sourceCanvasWidth, sourceCanvasHeight, Bitmap.Config.ARGB_8888)
         val frameCanvas = Canvas(frameBitmap)
@@ -456,6 +472,29 @@ class DeterministicVideoExporter(
                             val currentMs = frameIndex * (1000.0 / VIDEO_FPS.toDouble())
                             frameBitmap.eraseColor(android.graphics.Color.BLACK)
                             val renderedCustom = frameBitmapProvider?.invoke(frameIndex, currentMs, frameBitmap) == true
+
+                            if (isWebGlScene && renderedCustom && frameIndex % 3 == 0) {
+                                val rawWebGlSamples = RenderHealthUtils.sampleBitmapPixels(frameBitmap)
+                                if (Safe3dSupport.isFrameBlankOrUniform(rawWebGlSamples)) {
+                                    consecutiveWebGlBlankSamples++
+                                    if (consecutiveWebGlBlankSamples >= 8) {
+                                        val sceneNum = RenderHealthUtils.findSceneNumberForTimeMs(
+                                            currentMs = currentMs,
+                                            sceneStartMs = sceneStartMs,
+                                            sceneEndMs = sceneEndMs
+                                        )
+                                        throw WebViewWebGlFailureException(
+                                            timeSec = currentMs / 1000.0,
+                                            recentErrors = emptyList(),
+                                            blankFrames = true,
+                                            message = "Blank/itim ang 3D WebGL frames nang tuloy-tuloy sa Scene $sceneNum (t=${String.format(Locale.US, "%.1f", currentMs / 1000.0)}s)."
+                                        )
+                                    }
+                                } else {
+                                    consecutiveWebGlBlankSamples = 0
+                                }
+                            }
+
                             if (!renderedCustom) {
                                 SceneCompositor.drawFrame(
                                     canvas = frameCanvas,
@@ -522,6 +561,8 @@ class DeterministicVideoExporter(
 
                             drainSegVideo(endOfStream = false)
                             lastSuccessFrameInSeg = frameIndex
+                            framesProcessedInRun++
+                            onThermalCheck?.invoke(framesProcessedInRun)
 
                             if (frameIndex % 15 == 0 || frameIndex == totalFrames - 1) {
                                 val pct = (frameIndex + 1).toFloat() / totalFrames.toFloat()
@@ -542,8 +583,9 @@ class DeterministicVideoExporter(
                             throw IllegalStateException("MediaMuxer failed to receive H.264 output format.")
                         }
                     } catch (interrupt: Exception) {
-                        // On graceful interruption (onRenderProcessGone or coroutine timeout), salvage rendered frames in this segment for Resume
+                        // On graceful interruption (onRenderProcessGone, thermal checkpoint, or coroutine timeout), salvage rendered frames in this segment for Resume
                         val shouldFlushPartial = interrupt is WebViewRenderProcessGoneException ||
+                            interrupt is ThermalCheckpointStopException ||
                             interrupt is CancellationException
                         if (shouldFlushPartial && lastSuccessFrameInSeg >= segStartFrame) {
                             withContext(NonCancellable) {
@@ -836,7 +878,11 @@ class DeterministicVideoExporter(
         }
     }
 
-    private fun verifyMuxedMp4(mp4File: File, expectedDurationMs: Long) {
+    private fun verifyMuxedMp4(
+        mp4File: File,
+        expectedDurationMs: Long,
+        onWarning: ((String) -> Unit)? = null
+    ) {
         if (!mp4File.exists() || mp4File.length() < 1024L) {
             throw IllegalStateException("Walang laman o kulang ang nabuong MP4 file.")
         }
@@ -857,6 +903,34 @@ class DeterministicVideoExporter(
             )
             if (err != null) {
                 throw IllegalStateException(err)
+            }
+
+            // Requirement 8: Extract 8 frames evenly spread via MediaMetadataRetriever & check black/identical anomalies
+            val safeDurUs = (durationMs.coerceAtLeast(500L)) * 1000L
+            val sampledFrames = mutableListOf<IntArray>()
+            for (idx in 0 until 8) {
+                val frac = (idx + 0.5) / 8.0
+                val targetUs = (safeDurUs * frac).toLong().coerceIn(0L, safeDurUs)
+                val bmp = runCatching {
+                    retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull()
+                if (bmp != null) {
+                    try {
+                        sampledFrames.add(RenderHealthUtils.sampleBitmapPixels(bmp, gridSize = 12))
+                    } finally {
+                        runCatching { bmp.recycle() }
+                    }
+                }
+            }
+            val postMuxWarn = Safe3dSupport.evaluatePostMuxSampleFrames(sampledFrames)
+            if (postMuxWarn != null) {
+                DiagnosticLogBuffer.record("POST_MUX", postMuxWarn, isError = false)
+                onWarning?.invoke(postMuxWarn)
+            } else if (sampledFrames.isNotEmpty()) {
+                DiagnosticLogBuffer.record(
+                    "POST_MUX",
+                    "Post-mux verification passed (${sampledFrames.size} sampled frames across ${durationMs}ms)."
+                )
             }
         } finally {
             runCatching { retriever.release() }
