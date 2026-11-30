@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
+import com.example.model.AudioMasteringPresets
 import com.example.model.TtsProviderType
 import com.example.tts.DetectedVoice
 import com.example.tts.ElevenLabsClient
@@ -119,6 +120,7 @@ fun SettingsScreen(
     val testingVoiceProvider by viewModel.testingVoiceProvider.collectAsStateWithLifecycle()
     val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
+    val sfxCacheStats by viewModel.sfxCacheStats.collectAsStateWithLifecycle()
     var show3dDoctorDialog by remember { mutableStateOf(false) }
 
     fun cleanInput(raw: String): String =
@@ -126,6 +128,8 @@ fun SettingsScreen(
 
     var newElevenKey by remember { mutableStateOf("") }
     var showNewElevenKey by remember { mutableStateOf(false) }
+    var freesoundApiKeyInput by remember { mutableStateOf(settings.effectiveFreesoundApiKey) }
+    var showFreesoundKey by remember { mutableStateOf(false) }
     var ttsBaseUrl by remember { mutableStateOf(settings.effectiveTtsBaseUrl) }
     var ttsModelId by remember { mutableStateOf(settings.effectiveTtsModelId) }
     var ttsModelDropdownExpanded by remember { mutableStateOf(false) }
@@ -135,8 +139,14 @@ fun SettingsScreen(
     var edgePrimaryVoiceInput by remember { mutableStateOf(settings.effectiveEdgePrimaryVoice) }
     var edgeSecondaryVoiceInput by remember { mutableStateOf(settings.effectiveEdgeSecondaryVoice) }
     var narrationSpeed by remember { mutableFloatStateOf(settings.narrationSpeed) }
+    var voicePitchSemitones by remember { mutableFloatStateOf(settings.effectiveVoicePitchSemitones) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSfxCacheStats()
+    }
 
     LaunchedEffect(settings) {
+        freesoundApiKeyInput = settings.effectiveFreesoundApiKey
         ttsBaseUrl = settings.effectiveTtsBaseUrl
         ttsModelId = settings.effectiveTtsModelId
         voiceIdInput = settings.effectiveVoiceId
@@ -144,6 +154,7 @@ fun SettingsScreen(
         edgePrimaryVoiceInput = settings.effectiveEdgePrimaryVoice
         edgeSecondaryVoiceInput = settings.effectiveEdgeSecondaryVoice
         narrationSpeed = settings.narrationSpeed
+        voicePitchSemitones = settings.effectiveVoicePitchSemitones
     }
 
     LaunchedEffect(settings.ttsProvider) {
@@ -800,12 +811,170 @@ fun SettingsScreen(
                 onToggleStickerOutline = { viewModel.setSpriteStickerOutline(it) }
             )
 
+            // 4B. 48 kHz AUDIO MASTERING & NICHE PRESETS
+            AudioMasteringSettingsCard(
+                sceneTransitionSwooshEnabled = settings.sceneTransitionSwooshEnabled,
+                darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled,
+                voicePitchSemitones = voicePitchSemitones,
+                onToggleSceneTransitionSwoosh = { viewModel.setSceneTransitionSwooshEnabled(it) },
+                onToggleDarkAmbienceBed = { viewModel.setDarkAmbienceBedEnabled(it) },
+                onVoicePitchChange = { voicePitchSemitones = it },
+                onVoicePitchCommit = { viewModel.setVoicePitchSemitones(it) },
+                onApplyHorrorDocuNoirPreset = {
+                    voicePitchSemitones = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES
+                    viewModel.applyHorrorDocuNoirPreset()
+                },
+                onApplyExplainerOtherPreset = {
+                    voicePitchSemitones = AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES
+                    viewModel.applyExplainerOtherPreset()
+                }
+            )
+
             // 5. CUSTOM BGM AUDIO STUDIO
             CustomBgmCard(
                 customBgmName = settings.customBgmName,
                 onImportBgm = { uri -> viewModel.importCustomBgm(uri) },
                 onClearBgm = { viewModel.clearCustomBgm() }
             )
+
+            // 5B. CC0 SOUND EFFECTS (FREESOUND APIv2 + CACHE)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                border = BorderStroke(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
+                    )
+                ),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ForgeMint.copy(alpha = 0.14f))
+                                    .border(1.dp, ForgeMint.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = ForgeMint,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = "CC0 Sound Effects (Auto-SFX)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            color = ForgeMint.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "${sfxCacheStats.fileCount} cached",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ForgeMint,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = freesoundApiKeyInput,
+                        onValueChange = { raw ->
+                            val clean = cleanInput(raw)
+                            freesoundApiKeyInput = clean
+                            viewModel.setFreesoundApiKey(clean)
+                        },
+                        label = { Text("Freesound API Key (CC0 Auto-SFX)") },
+                        placeholder = { Text("Optional Freesound APIv2 token") },
+                        singleLine = true,
+                        visualTransformation = if (showFreesoundKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showFreesoundKey = !showFreesoundKey },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showFreesoundKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showFreesoundKey) "Hide Freesound key" else "Show Freesound key"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("freesound_api_key_input"),
+                        colors = studioTextFieldColors()
+                    )
+
+                    Text(
+                        text = "Optional: Free key from freesound.org downloads real CC0 SFX. Leave blank to use built-in cinematic horror synth.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StudioOutline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Local Offline Cache (tf_sfx/)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val cachedKb = sfxCacheStats.totalBytes / 1024L
+                                Text(
+                                    text = "${sfxCacheStats.fileCount} file(s) • $cachedKb KB cached",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("sfx_cache_stats_text")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.clearSfxCache() },
+                                enabled = sfxCacheStats.fileCount > 0,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_cached_sfx_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Clear Cached SFX",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear Cached SFX", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
 
             // 6. EDITABLE PRONUNCIATION DICTIONARY
             PronunciationDictionaryCard(

@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.example.model.AnimationStyle
 import com.example.model.CameraMotion
+import com.example.model.AudioMasteringPresets
 import com.example.model.HudWidget
 import com.example.model.SceneScript
 import com.example.model.StatusPill
@@ -12,6 +13,7 @@ import com.example.model.WordTiming
 import com.example.model.WorldFx
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -55,6 +57,10 @@ object AudioPcmStitcher {
 
     const val TARGET_SAMPLE_RATE = 44100
     const val TARGET_CHANNELS = 1
+    const val MASTER_SAMPLE_RATE = 48000
+    const val MASTER_CHANNELS = 2
+    const val MASTER_SILENCE_TAIL_MS = 1500.0
+    const val MASTER_SILENCE_TAIL_FRAMES = 72000
     const val DEFAULT_SILENCE_RMS_THRESHOLD = 0.002
     const val MIN_VALID_SCENE_AUDIO_MS = 80.0
     const val BGM_DUCKED_LEVEL = 0.10f
@@ -391,6 +397,72 @@ object AudioPcmStitcher {
         return out
     }
 
+    fun masterScenesTo48kStereoPcm(
+        decodedPcmPerScene: List<ByteArray>,
+        localTimingsPerScene: List<List<WordTiming>>,
+        narrationPerScene: List<String>,
+        scenes: List<SceneScript> = emptyList(),
+        style: AnimationStyle = AnimationStyle.PAPER_DIORAMA,
+        customBgmPcm44100Mono: ByteArray? = null,
+        targetDurationMs: Double? = null,
+        alwaysTriggerSceneBoundarySfx: Boolean = false,
+        loopTailPaddingMs: Double = 0.0,
+        resolvedSfxPcmByTag48k: Map<String, FloatArray> = emptyMap(),
+        sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
+        darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+        voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
+        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS
+    ): MasteredStereoAudioTimeline = Audio48kStereoMaster.masterToBytes(
+        decodedPcmPerScene = decodedPcmPerScene,
+        localTimingsPerScene = localTimingsPerScene,
+        narrationPerScene = narrationPerScene,
+        scenes = scenes,
+        style = style,
+        customBgmPcm44100Mono = customBgmPcm44100Mono,
+        targetDurationMs = targetDurationMs,
+        alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx,
+        loopTailPaddingMs = loopTailPaddingMs,
+        resolvedSfxPcmByTag48k = resolvedSfxPcmByTag48k,
+        sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
+        darkAmbienceBedEnabled = darkAmbienceBedEnabled,
+        voicePitchSemitones = voicePitchSemitones,
+        silenceTailMs = silenceTailMs
+    )
+
+    fun masterScenesTo48kStereoPcmStream(
+        outputStream: OutputStream,
+        decodedPcmPerScene: List<ByteArray>,
+        localTimingsPerScene: List<List<WordTiming>>,
+        narrationPerScene: List<String>,
+        scenes: List<SceneScript> = emptyList(),
+        style: AnimationStyle = AnimationStyle.PAPER_DIORAMA,
+        customBgmPcm44100Mono: ByteArray? = null,
+        targetDurationMs: Double? = null,
+        alwaysTriggerSceneBoundarySfx: Boolean = false,
+        loopTailPaddingMs: Double = 0.0,
+        resolvedSfxPcmByTag48k: Map<String, FloatArray> = emptyMap(),
+        sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
+        darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+        voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
+        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS
+    ): MasteredStereoAudioSummary = Audio48kStereoMaster.masterToStream(
+        outputStream = outputStream,
+        decodedPcmPerScene = decodedPcmPerScene,
+        localTimingsPerScene = localTimingsPerScene,
+        narrationPerScene = narrationPerScene,
+        scenes = scenes,
+        style = style,
+        customBgmPcm44100Mono = customBgmPcm44100Mono,
+        targetDurationMs = targetDurationMs,
+        alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx,
+        loopTailPaddingMs = loopTailPaddingMs,
+        resolvedSfxPcmByTag48k = resolvedSfxPcmByTag48k,
+        sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
+        darkAmbienceBedEnabled = darkAmbienceBedEnabled,
+        voicePitchSemitones = voicePitchSemitones,
+        silenceTailMs = silenceTailMs
+    )
+
     fun stitchScenes(
         decodedPcmPerScene: List<ByteArray>,
         localTimingsPerScene: List<List<WordTiming>>,
@@ -400,7 +472,10 @@ object AudioPcmStitcher {
         customBgmPcm44100Mono: ByteArray? = null,
         targetDurationMs: Double? = null,
         alwaysTriggerSceneBoundarySfx: Boolean = false,
-        loopTailPaddingMs: Double = 0.0
+        loopTailPaddingMs: Double = 0.0,
+        resolvedSfxPcmByTag: Map<String, FloatArray> = emptyMap(),
+        sceneTransitionSwooshEnabled: Boolean = true,
+        darkAmbienceBedEnabled: Boolean = true
     ): StitchedAudioTimeline {
         val unifiedStream = ByteArrayOutputStream()
         val starts = mutableListOf<Double>()
@@ -477,7 +552,10 @@ object AudioPcmStitcher {
                 sceneEndMs = ends,
                 style = style,
                 customBgmPcm44100Mono = customBgmPcm44100Mono,
-                alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx
+                alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx,
+                resolvedSfxPcmByTag = resolvedSfxPcmByTag,
+                sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
+                darkAmbienceBedEnabled = darkAmbienceBedEnabled
             )
         } else {
             dryVoicePcm
@@ -504,7 +582,10 @@ object AudioPcmStitcher {
         sceneEndMs: List<Double>,
         style: AnimationStyle,
         customBgmPcm44100Mono: ByteArray? = null,
-        alwaysTriggerSceneBoundarySfx: Boolean = false
+        alwaysTriggerSceneBoundarySfx: Boolean = false,
+        resolvedSfxPcmByTag: Map<String, FloatArray> = emptyMap(),
+        sceneTransitionSwooshEnabled: Boolean = true,
+        darkAmbienceBedEnabled: Boolean = true
     ): ByteArray {
         val sampleCount = dryVoicePcm.size / 2
         if (sampleCount == 0) return dryVoicePcm
@@ -526,13 +607,32 @@ object AudioPcmStitcher {
             speechEnvelope[i] = (env * 5.8f).coerceIn(0f, 1f)
         }
 
-        // 2. Render custom BGM (if imported) or warm ambient lo-fi / synth pulse loop with sidechain ducking
+        val darkAmbienceEnabled = SfxTimelineMixer.shouldEnableDarkAmbience(
+            scenes = scenes,
+            style = style,
+            darkAmbienceBedEnabled = darkAmbienceBedEnabled
+        )
+
+        // 2. Render custom BGM (if imported), or -26 dB DARK_AMBIENCE bed for dark/horror cues, or lo-fi pulse
         if (customBgmPcm44100Mono != null && customBgmPcm44100Mono.size >= 4) {
             mixCustomBgmWithDucking(
                 mix = mix,
                 speechEnvelope = speechEnvelope,
                 totalSamples = sampleCount,
                 bgmPcmBytes = customBgmPcm44100Mono
+            )
+            if (darkAmbienceEnabled) {
+                SfxTimelineMixer.mixLoopedDarkAmbience(
+                    mix = mix,
+                    sampleRate = TARGET_SAMPLE_RATE,
+                    customAmbienceMono = resolvedSfxPcmByTag["DARK_AMBIENCE"]
+                )
+            }
+        } else if (darkAmbienceEnabled) {
+            SfxTimelineMixer.mixLoopedDarkAmbience(
+                mix = mix,
+                sampleRate = TARGET_SAMPLE_RATE,
+                customAmbienceMono = resolvedSfxPcmByTag["DARK_AMBIENCE"]
             )
         } else {
             mixAmbientLoFiPulse(
@@ -542,18 +642,20 @@ object AudioPcmStitcher {
             )
         }
 
-        // 3. Synthesize and mix frame-accurate procedural SFX via SfxTimelineMixer
+        // 3. Mix CC0 cached SFX (decoded & resampled) or procedural horror/cinematic synth via SfxTimelineMixer
         val sfxEvents = SfxTimelineMixer.buildSfxTimeline(
             scenes = scenes,
             sceneStartMs = sceneStartMs,
             sceneEndMs = sceneEndMs,
             style = style,
-            alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx
+            alwaysTriggerSceneBoundarySfx = alwaysTriggerSceneBoundarySfx,
+            sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled
         )
         SfxTimelineMixer.mixSfxEventsIntoBuffer(
             mix = mix,
             events = sfxEvents,
-            sampleRate = TARGET_SAMPLE_RATE
+            sampleRate = TARGET_SAMPLE_RATE,
+            resolvedSfxPcmByTag = resolvedSfxPcmByTag
         )
 
         // 4. Soft-saturation limiter + 16-bit PCM pack

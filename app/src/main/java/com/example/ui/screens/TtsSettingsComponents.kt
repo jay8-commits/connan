@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +56,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -73,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioMasteringPresets
 import com.example.model.PhoneTtsVoiceInfo
 import com.example.model.TtsProviderType
 import com.example.tts.EdgeTtsConstants
@@ -87,6 +91,7 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -942,6 +947,324 @@ fun SecondarySpeakerMapCard(
                                 selectedTrailingIconColor = ForgeCoral
                             ),
                             modifier = Modifier.testTag("secondary_speaker_chip_$spk")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioMasteringSettingsCard(
+    sceneTransitionSwooshEnabled: Boolean,
+    darkAmbienceBedEnabled: Boolean,
+    voicePitchSemitones: Float,
+    onToggleSceneTransitionSwoosh: (Boolean) -> Unit,
+    onToggleDarkAmbienceBed: (Boolean) -> Unit,
+    onVoicePitchChange: (Float) -> Unit,
+    onVoicePitchCommit: (Float) -> Unit,
+    onApplyHorrorDocuNoirPreset: () -> Unit,
+    onApplyExplainerOtherPreset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isHorrorPreset = abs(voicePitchSemitones - AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES) < 0.02f &&
+        sceneTransitionSwooshEnabled == AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED &&
+        darkAmbienceBedEnabled == AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED
+
+    val isExplainerPreset = abs(voicePitchSemitones - AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES) < 0.02f &&
+        sceneTransitionSwooshEnabled == AudioMasteringPresets.EXPLAINER_OTHER_SWOOSH_ENABLED &&
+        darkAmbienceBedEnabled == AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(ForgeCyan.copy(alpha = 0.55f), StudioOutline.copy(alpha = 0.7f))
+            )
+        ),
+        shape = MaterialTheme.shapes.large
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ForgeCyan.copy(alpha = 0.14f))
+                            .border(1.dp, ForgeCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = ForgeCyan,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "48 kHz Mastering & Niche Presets",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "WSOLA pitch, 80 Hz HPF + 3 kHz EQ, RMS ducking & -1.0 dBFS limiter",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    color = ForgeCyan.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "48k STEREO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ForgeCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // One-tap Niche Preset Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = isHorrorPreset,
+                    onClick = onApplyHorrorDocuNoirPreset,
+                    label = {
+                        Text(
+                            text = "Horror / Docu Noir",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isHorrorPreset) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ForgeCoral.copy(alpha = 0.20f),
+                        selectedLabelColor = ForgeCoral
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("preset_chip_horror_docu_noir")
+                )
+                FilterChip(
+                    selected = isExplainerPreset,
+                    onClick = onApplyExplainerOtherPreset,
+                    label = {
+                        Text(
+                            text = "Explainer / Other Niche",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isExplainerPreset) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ForgeCyan.copy(alpha = 0.20f),
+                        selectedLabelColor = ForgeCyan
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("preset_chip_explainer_other")
+                )
+            }
+
+            // Scene Transition Swoosh toggle switch
+            Surface(
+                color = StudioSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleSceneTransitionSwoosh(!sceneTransitionSwooshEnabled) }
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Scene Transition Swoosh",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Play automatic inter-scene whoosh cuts between scenes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = sceneTransitionSwooshEnabled,
+                        onCheckedChange = onToggleSceneTransitionSwoosh,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = ForgeCyan
+                        ),
+                        modifier = Modifier.testTag("scene_transition_swoosh_switch")
+                    )
+                }
+            }
+
+            // Dark Ambience Bed toggle switch
+            Surface(
+                color = StudioSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleDarkAmbienceBed(!darkAmbienceBedEnabled) }
+                        .minimumInteractiveComponentSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Dark Ambience Bed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Mix -26 dBFS atmospheric horror drone on suspense scenes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = darkAmbienceBedEnabled,
+                        onCheckedChange = onToggleDarkAmbienceBed,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = ForgeCoral
+                        ),
+                        modifier = Modifier.testTag("dark_ambience_bed_switch")
+                    )
+                }
+            }
+
+            // Voice Pitch (WSOLA) slider (-1.5f .. +1.0f semitones)
+            Surface(
+                color = StudioSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val pitchLabel = String.format(Locale.US, "%+.2f st", voicePitchSemitones)
+                    val pitchHint = when {
+                        voicePitchSemitones <= -0.50f -> "Deep Noir Narration"
+                        voicePitchSemitones >= 0.35f -> "Bright / Upbeat"
+                        else -> "Natural / Neutral"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Voice Pitch Shift (WSOLA)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$pitchHint • Duration-preserving",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            color = ForgeCyan.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clickable {
+                                    onVoicePitchChange(0.0f)
+                                    onVoicePitchCommit(0.0f)
+                                }
+                                .minimumInteractiveComponentSize()
+                                .testTag("voice_pitch_reset_badge")
+                        ) {
+                            Text(
+                                text = pitchLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ForgeCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Slider(
+                        value = voicePitchSemitones.coerceIn(
+                            AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+                            AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+                        ),
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(
+                                AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+                                AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+                            )
+                            onVoicePitchChange(snapped)
+                        },
+                        onValueChangeFinished = {
+                            onVoicePitchCommit(voicePitchSemitones)
+                        },
+                        valueRange = AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES..AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ForgeCyan,
+                            activeTrackColor = ForgeCyan,
+                            inactiveTrackColor = StudioOutline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_pitch_slider")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "-1.50 st Deeper",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "0.00 st Natural",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "+1.00 st Brighter",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

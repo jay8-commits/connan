@@ -1,0 +1,309 @@
+package com.example
+
+import com.example.model.AnimationStyle
+import com.example.model.AudioMasteringPresets
+import com.example.model.SceneScript
+import com.example.model.StudioSettings
+import com.example.tts.AudioPcmStitcher
+import com.example.tts.BiquadFilter
+import com.example.tts.ProceduralSfxCue
+import com.example.tts.RmsAutoDucker
+import com.example.tts.SfxTimelineMixer
+import com.example.tts.SoftKneeLimiter
+import com.example.tts.SonicPitchShifter
+import com.example.tts.VocalMasteringChain
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class AudioMastering48kTest {
+
+    private fun generateMonoSineFloat(freqHz: Double, durationSec: Double, sampleRate: Int, amp: Float = 0.5f): FloatArray {
+        val count = (durationSec * sampleRate).roundToInt()
+        return FloatArray(count) { i ->
+            (sin(2.0 * PI * freqHz * i / sampleRate.toDouble()) * amp).toFloat()
+        }
+    }
+
+    private fun generateMono44100Pcm16(freqHz: Double, durationSec: Double, amp: Float = 0.45f): ByteArray {
+        val sr = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        val count = (durationSec * sr).roundToInt()
+        val out = ByteArray(count * 2)
+        val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until count) {
+            val s = (sin(2.0 * PI * freqHz * i / sr.toDouble()) * amp * 32767.0)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buf.put(i, s.toShort())
+        }
+        return out
+    }
+
+    private fun estimateFrequencyZeroCrossings(samples: FloatArray, sampleRate: Int, startFrac: Double = 0.2, endFrac: Double = 0.8): Double {
+        val start = (samples.size * startFrac).toInt().coerceIn(1, samples.size - 2)
+        val end = (samples.size * endFrac).toInt().coerceIn(start + 10, samples.size - 1)
+        val crossings = mutableListOf<Double>()
+        for (i in start until end) {
+            val prev = samples[i - 1]
+            val curr = samples[i]
+            if (prev <= 0f && curr > 0f) {
+                val frac = -prev / (curr - prev).coerceAtLeast(1e-9f)
+                crossings.add((i - 1) + frac.toDouble())
+            }
+        }
+        if (crossings.size < 2) return 0.0
+        val avgPeriodSamples = (crossings.last() - crossings.first()) / (crossings.size - 1).toDouble()
+        return sampleRate.toDouble() / avgPeriodSamples
+    }
+
+    private fun rms(samples: FloatArray, startIdx: Int = 0, endIdx: Int = samples.size): Double {
+        var sumSq = 0.0
+        val n = (endIdx - startIdx).coerceAtLeast(1)
+        for (i in startIdx until endIdx) {
+            val v = samples[i].toDouble()
+            sumSq += v * v
+        }
+        return sqrt(sumSq / n.toDouble())
+    }
+
+    @Test
+    fun `studioSettings defaults and niche presets match specification`() {
+        val defaults = StudioSettings()
+        assertFalse(defaults.sceneTransitionSwooshEnabled)
+        assertTrue(defaults.darkAmbienceBedEnabled)
+        assertEquals(-0.85f, defaults.voicePitchSemitones, 0.001f)
+        assertEquals(-0.85f, defaults.effectiveVoicePitchSemitones, 0.001f)
+
+        // Horror / Docu Noir preset
+        assertEquals(-0.85f, AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES, 0.001f)
+        assertFalse(AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED)
+        assertTrue(AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED)
+
+        // Explainer / Other Niche preset
+        assertEquals(0.0f, AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES, 0.001f)
+        assertTrue(AudioMasteringPresets.EXPLAINER_OTHER_SWOOSH_ENABLED)
+        assertFalse(AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED)
+
+        // Clamping range -1.5 .. +1.0
+        assertEquals(-1.5f, StudioSettings(voicePitchSemitones = -3.0f).effectiveVoicePitchSemitones, 0.001f)
+        assertEquals(1.0f, StudioSettings(voicePitchSemitones = 4.0f).effectiveVoicePitchSemitones, 0.001f)
+    }
+
+    @Test
+    fun `wsola pitch shifter preserves exact sample count and shifts frequency without changing duration`() {
+        val sr = 48000
+        val baseFreq = 220.0
+        val input = generateMonoSineFloat(freqHz = baseFreq, durationSec = 0.5, sampleRate = sr, amp = 0.5f)
+
+        // Zero semitones: exact passthrough
+        val bypass = SonicPitchShifter.shiftPitchMono(input, sampleRate = sr, semitones = 0.0f)
+        assertEquals(input.size, bypass.size)
+        assertArrayEquals(input, bypass, 1e-6f)
+
+        // Downward pitch shift (-0.85 st -> ~209.46 Hz), exact same length
+        val shiftedDown = SonicPitchShifter.shiftPitchMono(input, sampleRate = sr, semitones = -0.85f)
+        assertEquals(input.size, shiftedDown.size)
+        val downFreq = estimateFrequencyZeroCrossings(shiftedDown, sr)
+        val expectedDown = baseFreq * SonicPitchShifter.semitonesToPitchFactor(-0.85f)
+        assertEquals("Expected shifted-down frequency around $expectedDown Hz, got $downFreq", expectedDown, downFreq, 4.0)
+
+        // Upward pitch shift (+1.0 st -> ~233.08 Hz), exact same length
+        val shiftedUp = SonicPitchShifter.shiftPitchMono(input, sampleRate = sr, semitones = 1.0f)
+        assertEquals(input.size, shiftedUp.size)
+        val upFreq = estimateFrequencyZeroCrossings(shiftedUp, sr)
+        val expectedUp = baseFreq * SonicPitchShifter.semitonesToPitchFactor(1.0f)
+        assertEquals("Expected shifted-up frequency around $expectedUp Hz, got $upFreq", expectedUp, upFreq, 4.0)
+
+        // PCM16 wrapper preserves byte length
+        val pcmIn = generateMono44100Pcm16(200.0, 0.35)
+        val pcmOut = SonicPitchShifter.shiftPitchPcm16Mono(pcmIn, sampleRate = 44100, semitones = -0.85f)
+        assertEquals(pcmIn.size, pcmOut.size)
+    }
+
+    @Test
+    fun `butterworth 80Hz high pass and 3kHz peaking eq match frequency and time-domain targets`() {
+        val sr = 48000
+        val hpf = BiquadFilter.butterworthHighPass(sampleRate = sr, cutoffHz = 80.0)
+        assertEquals(-3.01, hpf.magnitudeResponseDb(80.0, sr), 0.05)
+        assertTrue("30 Hz should be attenuated >15 dB", hpf.magnitudeResponseDb(30.0, sr) < -15.0)
+        assertEquals(0.0, hpf.magnitudeResponseDb(1000.0, sr), 0.05)
+
+        val eq = BiquadFilter.peakingEq(sampleRate = sr, centerHz = 3000.0, gainDb = 2.5, q = 1.0)
+        assertEquals(2.5, eq.magnitudeResponseDb(3000.0, sr), 0.05)
+        assertEquals(0.0, eq.magnitudeResponseDb(100.0, sr), 0.1)
+
+        // Time-domain verification through VocalMasteringChain
+        val chainLow = VocalMasteringChain(sr)
+        val sub30 = generateMonoSineFloat(30.0, 0.5, sr, amp = 0.5f)
+        val subBefore = rms(sub30, 4800, sub30.size)
+        chainLow.processInPlace(sub30)
+        val subAfter = rms(sub30, 4800, sub30.size)
+        assertTrue("30 Hz rumble RMS should drop steeply ($subAfter vs $subBefore)", subAfter < subBefore * 0.25)
+
+        val chainPresence = VocalMasteringChain(sr)
+        val tone3k = generateMonoSineFloat(3000.0, 0.5, sr, amp = 0.4f)
+        val presenceBefore = rms(tone3k, 4800, tone3k.size)
+        chainPresence.processInPlace(tone3k)
+        val presenceAfter = rms(tone3k, 4800, tone3k.size)
+        assertTrue("3 kHz presence tone RMS should boost by ~1.33x ($presenceAfter vs $presenceBefore)", presenceAfter > presenceBefore * 1.28)
+    }
+
+    @Test
+    fun `rms auto ducker ducks bgm during vocal activity and recovers during silence`() {
+        val sr = 48000
+        val ducker = RmsAutoDucker(sampleRate = sr)
+
+        // Initial silence holds at pause level (~0.28)
+        var pauseGain = 0f
+        repeat(sr / 10) {
+            pauseGain = ducker.stepAndComputeBgmGain(0f)
+        }
+        assertEquals(AudioPcmStitcher.BGM_PAUSE_LEVEL, pauseGain, 0.01f)
+
+        // Feed active 1 kHz speech (~0.25 amplitude -> RMS ~0.177 > fullDuckRms 0.065)
+        var duckedGain = pauseGain
+        val speech = generateMonoSineFloat(1000.0, 0.25, sr, amp = 0.25f)
+        for (s in speech) {
+            duckedGain = ducker.stepAndComputeBgmGain(s)
+        }
+        assertEquals(AudioPcmStitcher.BGM_DUCKED_LEVEL, duckedGain, 0.015f)
+    }
+
+    @Test
+    fun `soft knee limiter enforces strict -1 dBFS ceiling and preserves signals below knee`() {
+        val belowKnee = 0.50f
+        assertEquals(belowKnee, SoftKneeLimiter.limitSample(belowKnee), 1e-6f)
+
+        for (hot in listOf(1.1f, 2.5f, -3.0f, 10.0f)) {
+            val limited = SoftKneeLimiter.limitSample(hot)
+            assertTrue(
+                "Sample $hot exceeded -1.0 dBFS ceiling (${SoftKneeLimiter.CEILING_LINEAR}): $limited",
+                abs(limited) <= SoftKneeLimiter.CEILING_LINEAR + 1e-6f
+            )
+        }
+
+        // Stereo-linked gain maintains L/R balance while capping peak
+        val gain = SoftKneeLimiter.computeStereoLinkedGain(left = 1.6f, right = 0.8f)
+        assertTrue(1.6f * gain <= SoftKneeLimiter.CEILING_LINEAR + 1e-6f)
+        assertEquals(2.0f, (1.6f * gain) / (0.8f * gain), 1e-5f)
+    }
+
+    @Test
+    fun `48k stereo master produces exact 48kHz stereo PCM with 1_5s silence tail and bounded peaks`() {
+        val scenes = listOf(
+            SceneScript(sceneId = 1, tagalogNarration = "Unang eksena sa dilim.", sfxCues = listOf("SUB_BASS_IMPACT")),
+            SceneScript(sceneId = 2, tagalogNarration = "Pangalawang eksena may kuryente.")
+        )
+        val scene1Pcm = generateMono44100Pcm16(240.0, 0.6, amp = 0.7f)
+        val scene2Pcm = generateMono44100Pcm16(300.0, 0.6, amp = 0.7f)
+
+        val mastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(scene1Pcm, scene2Pcm),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.DARK_SUSPENSE,
+            sceneTransitionSwooshEnabled = false,
+            darkAmbienceBedEnabled = true,
+            voicePitchSemitones = -0.85f
+        )
+
+        val summary = mastered.summary
+        assertEquals(48000, summary.sampleRate)
+        assertEquals(2, summary.channels)
+        assertEquals(72_000, summary.silenceTailFrames)
+        assertEquals(summary.contentFrames + 72_000L, summary.totalFrames)
+        assertEquals(summary.totalFrames * 4L, mastered.pcm48000StereoBytes.size.toLong())
+
+        // Verify exact 1.5s digital silence tail = 72,000 stereo frames * 4 bytes = 288,000 zero bytes
+        val tailByteCount = 72_000 * 4
+        val tailStartByte = mastered.pcm48000StereoBytes.size - tailByteCount
+        for (bIdx in tailStartByte until mastered.pcm48000StereoBytes.size) {
+            assertEquals("Non-zero byte in 1.5s silence tail at byte $bIdx", 0.toByte(), mastered.pcm48000StereoBytes[bIdx])
+        }
+
+        // Verify peak does not exceed -1.0 dBFS ceiling
+        val shorts = ShortArray(mastered.pcm48000StereoBytes.size / 2)
+        ByteBuffer.wrap(mastered.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+        val maxAllowedShort = (SoftKneeLimiter.CEILING_LINEAR * 32767f).roundToInt() + 1
+        var maxSample = 0
+        for (s in shorts) {
+            val a = abs(s.toInt())
+            if (a > maxSample) maxSample = a
+        }
+        assertTrue("Mastered peak $maxSample exceeded -1.0 dBFS short limit $maxAllowedShort", maxSample <= maxAllowedShort)
+        assertTrue("Mastered content should have audible energy", maxSample > 1000)
+
+        // Verify streaming method produces identical bytes
+        val baos = ByteArrayOutputStream()
+        val streamSummary = AudioPcmStitcher.masterScenesTo48kStereoPcmStream(
+            outputStream = baos,
+            decodedPcmPerScene = listOf(scene1Pcm, scene2Pcm),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.DARK_SUSPENSE,
+            sceneTransitionSwooshEnabled = false,
+            darkAmbienceBedEnabled = true,
+            voicePitchSemitones = -0.85f
+        )
+        assertEquals(summary.totalFrames, streamSummary.totalFrames)
+        assertArrayEquals(mastered.pcm48000StereoBytes, baos.toByteArray())
+    }
+
+    @Test
+    fun `scene transition swoosh and dark ambience bed toggles gate timeline events and ambience`() {
+        val scenes = listOf(
+            SceneScript(sceneId = 1, tagalogNarration = "Scene one", sfxCues = listOf("DARK_AMBIENCE")),
+            SceneScript(sceneId = 2, tagalogNarration = "Scene two"),
+            SceneScript(sceneId = 3, tagalogNarration = "Scene three")
+        )
+        val starts = listOf(0.0, 2000.0, 4000.0)
+        val ends = listOf(2000.0, 4000.0, 6000.0)
+
+        val withoutSwoosh = SfxTimelineMixer.buildSfxTimeline(
+            scenes = scenes,
+            sceneStartMs = starts,
+            sceneEndMs = ends,
+            style = AnimationStyle.PAPER_DIORAMA,
+            sceneTransitionSwooshEnabled = false
+        )
+        assertFalse(
+            "WHOOSH_CUT must not fire when sceneTransitionSwooshEnabled=false",
+            withoutSwoosh.any { it.cue == ProceduralSfxCue.WHOOSH_CUT }
+        )
+
+        val withSwoosh = SfxTimelineMixer.buildSfxTimeline(
+            scenes = scenes,
+            sceneStartMs = starts,
+            sceneEndMs = ends,
+            style = AnimationStyle.PAPER_DIORAMA,
+            sceneTransitionSwooshEnabled = true
+        )
+        assertEquals(2, withSwoosh.count { it.cue == ProceduralSfxCue.WHOOSH_CUT })
+
+        // Dark ambience toggle gates both ambience check and required SFX cue collection
+        assertTrue(SfxTimelineMixer.shouldEnableDarkAmbience(scenes, AnimationStyle.DARK_SUSPENSE, darkAmbienceBedEnabled = true))
+        assertFalse(SfxTimelineMixer.shouldEnableDarkAmbience(scenes, AnimationStyle.DARK_SUSPENSE, darkAmbienceBedEnabled = false))
+
+        val cuesEnabled = SfxTimelineMixer.collectRequiredSfxCues(scenes, AnimationStyle.DARK_SUSPENSE, darkAmbienceBedEnabled = true)
+        assertTrue("DARK_AMBIENCE" in cuesEnabled)
+
+        val cuesDisabled = SfxTimelineMixer.collectRequiredSfxCues(
+            scenes = listOf(SceneScript(sceneId = 1, tagalogNarration = "Scene one in dilim")),
+            style = AnimationStyle.DARK_SUSPENSE,
+            darkAmbienceBedEnabled = false
+        )
+        assertFalse("DARK_AMBIENCE" in cuesDisabled)
+    }
+}

@@ -930,6 +930,19 @@ data class Safe3dFallbackPrompt(
 
 val DEFAULT_SECONDARY_SPEAKERS: List<String> = listOf("cat", "elder", "lola", "secondary")
 
+object AudioMasteringPresets {
+    const val MIN_VOICE_PITCH_SEMITONES = -1.5f
+    const val MAX_VOICE_PITCH_SEMITONES = 1.0f
+
+    const val HORROR_DOCU_NOIR_PITCH_SEMITONES = -0.85f
+    const val HORROR_DOCU_NOIR_SWOOSH_ENABLED = false
+    const val HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED = true
+
+    const val EXPLAINER_OTHER_PITCH_SEMITONES = 0.0f
+    const val EXPLAINER_OTHER_SWOOSH_ENABLED = true
+    const val EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED = false
+}
+
 data class StudioSettings(
     val elevenLabsKeys: List<ElevenLabsKeyEntry> = emptyList(),
     val selectedVoiceId: String = "N2IVS1w4EtoT3dr4eOWO",
@@ -953,7 +966,11 @@ data class StudioSettings(
     val captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
     val safe3dMode: Safe3dMode = Safe3dMode.AUTO,
     val doctor3dReport: Doctor3dReport? = null,
-    val rememberedDevice3dTier: Safe3dTier? = null
+    val rememberedDevice3dTier: Safe3dTier? = null,
+    val freesoundApiKey: String = "",
+    val sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
+    val darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+    val voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES
 ) {
     val effectiveTtsBaseUrl: String
         get() = ttsBaseUrl.ifBlank { "https://api.elevenlabs.io" }.replace("\r", "").replace("\n", "").trim()
@@ -978,6 +995,15 @@ data class StudioSettings(
 
     val effectivePhoneSecondaryVoice: String
         get() = phoneSecondaryVoice.replace("\r", "").replace("\n", "").trim()
+
+    val effectiveFreesoundApiKey: String
+        get() = freesoundApiKey.replace("\r", "").replace("\n", "").trim()
+
+    val effectiveVoicePitchSemitones: Float
+        get() = voicePitchSemitones.coerceIn(
+            AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+            AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+        )
 }
 
 enum class PipelineStep(val label: String, val index: Int) {

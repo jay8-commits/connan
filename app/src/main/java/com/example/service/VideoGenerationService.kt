@@ -1093,19 +1093,23 @@ class VideoGenerationService : Service() {
             }
 
             // STEP 2: SELECTED TTS PROVIDER + AUDIO CHECKPOINTING (OR LOAD FROM CHECKPOINT)
+            val checkpointAudioFile = File(checkpointDir, resumeCheckpoint?.audioPcmFileName ?: RenderCheckpointManager.AUDIO_PCM_FILE_NAME)
+            val audioSampleRateToMux: Int
+            val audioChannelsToMux: Int
             val stitchedAudio: StitchedAudioTimeline = if (resumeCheckpoint != null) {
-                val audioBytes = File(checkpointDir, resumeCheckpoint.audioPcmFileName).readBytes()
+                audioSampleRateToMux = resumeCheckpoint.audioSampleRate
+                audioChannelsToMux = resumeCheckpoint.audioChannels
                 publish(
                     PipelineStep.AUDIO,
                     1.0f,
                     0.42f,
-                    "Loaded saved ${activeProviderType.displayName} audio & word timings from checkpoint (${scenes.size} scenes)...",
+                    "Loaded saved ${activeProviderType.displayName} ${audioSampleRateToMux}Hz audio & word timings from checkpoint (${scenes.size} scenes)...",
                     sceneIdx = scenes.size,
                     sceneCount = scenes.size,
                     providerInfo = activeProviderType.displayName
                 )
                 StitchedAudioTimeline(
-                    unifiedPcm44100Mono = audioBytes,
+                    unifiedPcm44100Mono = ByteArray(0),
                     totalDurationMs = resumeCheckpoint.totalDurationMs,
                     sceneStartMs = resumeCheckpoint.sceneStartMs,
                     sceneEndMs = resumeCheckpoint.sceneEndMs,
@@ -1251,30 +1255,86 @@ class VideoGenerationService : Service() {
                     }.getOrNull()
                 } else null
 
-                val builtTimeline = AudioPcmStitcher.stitchScenes(
-                    decodedPcmPerScene = pcmPerScene,
-                    localTimingsPerScene = timingsPerScene,
-                    narrationPerScene = scenes.map { it.tagalogNarration },
+                val requiredSfxCues = com.example.tts.SfxTimelineMixer.collectRequiredSfxCues(
                     scenes = scenes,
                     style = style,
-                    customBgmPcm44100Mono = customBgmPcm,
-                    targetDurationMs = durationSec * 1000.0,
-                    alwaysTriggerSceneBoundarySfx = (directCustomHtmlDoc != null),
-                    loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS
+                    darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled
                 )
-                pcmPerScene.clear()
+                val resolvedSfxPcmByTag48k: Map<String, FloatArray> = if (requiredSfxCues.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val sfxRepo = com.example.tts.SfxAssetRepository(applicationContext)
+                            val cachedFiles = sfxRepo.resolveAllCues(
+                                rawCues = requiredSfxCues,
+                                freesoundApiKey = settings.effectiveFreesoundApiKey
+                            )
+                            buildMap {
+                                cachedFiles.forEach { (cueTag, file) ->
+                                    val mono = com.example.tts.SfxTimelineMixer.decodeFileToMonoPcm(
+                                        file = file,
+                                        targetSampleRate = AudioPcmStitcher.MASTER_SAMPLE_RATE
+                                    )
+                                    if (mono.isNotEmpty()) {
+                                        put(cueTag, mono)
+                                    } else {
+                                        DiagnosticLogBuffer.record(
+                                            "TF_SFX",
+                                            "Using cinematic synth for: $cueTag (decode empty)"
+                                        )
+                                    }
+                                }
+                            }
+                        }.getOrElse { emptyMap() }
+                    }
+                } else {
+                    emptyMap()
+                }
 
-                // Save durable audio + word timings checkpoint immediately
+                publish(
+                    PipelineStep.AUDIO,
+                    0.92f,
+                    0.41f,
+                    "Mastering 48 kHz stereo audio (WSOLA ${String.format(Locale.US, "%+.2f", settings.effectiveVoicePitchSemitones)} st, EQ, RMS ducking, -1.0 dBFS limiter)...",
+                    sceneIdx = scenes.size,
+                    sceneCount = scenes.size,
+                    providerInfo = activeProviderType.displayName
+                )
+
+                // Stream 48 kHz stereo PCM directly to checkpoint storage
                 if (!checkpointDir.exists()) checkpointDir.mkdirs()
                 val audioPcmFile = File(checkpointDir, RenderCheckpointManager.AUDIO_PCM_FILE_NAME)
-                audioPcmFile.writeBytes(builtTimeline.unifiedPcm44100Mono)
+                val masteredSummary = withContext(Dispatchers.IO) {
+                    audioPcmFile.outputStream().buffered(32 * 1024).use { out ->
+                        AudioPcmStitcher.masterScenesTo48kStereoPcmStream(
+                            outputStream = out,
+                            decodedPcmPerScene = pcmPerScene,
+                            localTimingsPerScene = timingsPerScene,
+                            narrationPerScene = scenes.map { it.tagalogNarration },
+                            scenes = scenes,
+                            style = style,
+                            customBgmPcm44100Mono = customBgmPcm,
+                            targetDurationMs = durationSec * 1000.0,
+                            alwaysTriggerSceneBoundarySfx = (directCustomHtmlDoc != null),
+                            loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS,
+                            resolvedSfxPcmByTag48k = resolvedSfxPcmByTag48k,
+                            sceneTransitionSwooshEnabled = settings.sceneTransitionSwooshEnabled,
+                            darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled,
+                            voicePitchSemitones = settings.effectiveVoicePitchSemitones,
+                            silenceTailMs = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS
+                        )
+                    }
+                }
+                pcmPerScene.clear()
+                audioSampleRateToMux = masteredSummary.sampleRate
+                audioChannelsToMux = masteredSummary.channels
+
                 val stampInit = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val slugInit = topic.lowercase(Locale.US)
                     .replace(Regex("[^a-z0-9]+"), "_")
                     .trim('_')
                     .take(24)
                     .ifBlank { "story" }
-                val totalFramesEst = ceil((builtTimeline.totalDurationMs / 1000.0) * DeterministicVideoExporter.VIDEO_FPS)
+                val totalFramesEst = ceil((masteredSummary.totalDurationMs / 1000.0) * DeterministicVideoExporter.VIDEO_FPS)
                     .toInt()
                     .coerceAtLeast(30)
                 val retryItemForCp = batchItemForRetry ?: RenderBatchItem(
@@ -1298,22 +1358,30 @@ class VideoGenerationService : Service() {
                     batchItemJson = serializeBatchItemsToJson(listOf(retryItemForCp)),
                     displayName = "ToonForge_${slugInit}_$stampInit.mp4",
                     providerName = activeProviderType.displayName,
-                    totalDurationMs = builtTimeline.totalDurationMs,
+                    totalDurationMs = masteredSummary.totalDurationMs,
                     totalFrames = totalFramesEst,
                     lastRenderedFrameIndex = -1,
                     videoWidth = videoWidth,
                     videoHeight = videoHeight,
                     videoBitrate = requestedVideoBitrate,
                     audioPcmFileName = RenderCheckpointManager.AUDIO_PCM_FILE_NAME,
-                    sceneStartMs = builtTimeline.sceneStartMs,
-                    sceneEndMs = builtTimeline.sceneEndMs,
-                    sceneWordTimings = builtTimeline.sceneWordTimings,
+                    sceneStartMs = masteredSummary.sceneStartMs,
+                    sceneEndMs = masteredSummary.sceneEndMs,
+                    sceneWordTimings = masteredSummary.sceneWordTimings,
                     completedSegments = emptyList(),
-                    pauseReason = ""
+                    pauseReason = "",
+                    audioSampleRate = masteredSummary.sampleRate,
+                    audioChannels = masteredSummary.channels
                 )
                 RenderCheckpointManager.saveCheckpoint(checkpointDir, initialCp)
                 latestCheckpoint = initialCp
-                builtTimeline
+                StitchedAudioTimeline(
+                    unifiedPcm44100Mono = ByteArray(0),
+                    totalDurationMs = masteredSummary.totalDurationMs,
+                    sceneStartMs = masteredSummary.sceneStartMs,
+                    sceneEndMs = masteredSummary.sceneEndMs,
+                    sceneWordTimings = masteredSummary.sceneWordTimings
+                )
             }
 
             sceneStartMsList = stitchedAudio.sceneStartMs
@@ -1534,6 +1602,30 @@ class VideoGenerationService : Service() {
                 0
             }
 
+            val cleanM4aFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val outM4a = File(tempWorkDir, "mastered_clean.m4a")
+                    val bitrate = if (audioChannelsToMux >= 2 || audioSampleRateToMux >= 48000) {
+                        com.example.tts.CleanM4aMuxer.DEFAULT_AAC_BITRATE
+                    } else {
+                        DeterministicVideoExporter.AUDIO_BITRATE
+                    }
+                    com.example.tts.CleanM4aMuxer.muxPcm48kStereoFileToM4a(
+                        pcmFile = checkpointAudioFile,
+                        outputM4aFile = outM4a,
+                        sampleRate = audioSampleRateToMux,
+                        channelCount = audioChannelsToMux,
+                        bitrateBps = bitrate
+                    )
+                }.onFailure { err ->
+                    DiagnosticLogBuffer.record(
+                        "AUDIO_M4A",
+                        "CleanM4aMuxer fallback to inline AAC encoder: ${err.message ?: err.javaClass.simpleName}",
+                        isError = false
+                    )
+                }.getOrNull()
+            }
+
             val thermalTracker = ThermalGuardTracker()
             val exporter = DeterministicVideoExporter(galleryRepo)
             val exportRes = exporter.exportToMediaStore(
@@ -1543,6 +1635,10 @@ class VideoGenerationService : Service() {
                 style = style,
                 displayName = fileName,
                 tempCacheDir = tempWorkDir,
+                audioPcmFile = checkpointAudioFile,
+                preMuxedM4aFile = cleanM4aFile,
+                audioSampleRate = audioSampleRateToMux,
+                audioChannels = audioChannelsToMux,
                 onRenderProgress = { pct, msg ->
                     publish(
                         PipelineStep.PUPPET_RENDER,

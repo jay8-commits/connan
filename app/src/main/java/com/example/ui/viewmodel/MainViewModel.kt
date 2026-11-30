@@ -19,6 +19,7 @@ import com.example.llm.DirectStoryboardParser
 import com.example.model.ActorAction
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
+import com.example.model.AudioMasteringPresets
 import com.example.model.CameraMotion
 import com.example.model.CaptionStylePreset
 import com.example.model.CutawayStage
@@ -58,6 +59,8 @@ import com.example.render.Safe3dSupport
 import com.example.service.DiagnosticLogBuffer
 import com.example.service.PipelineProgressBus
 import com.example.service.RenderBatchItem
+import com.example.tts.SonicPitchShifter
+import kotlin.math.abs
 import com.example.service.RenderCheckpoint
 import com.example.service.RenderCheckpointManager
 import com.example.service.VideoGenerationService
@@ -68,6 +71,8 @@ import com.example.tts.EdgeTtsConstants
 import com.example.tts.ElevenLabsClient
 import com.example.tts.ElevenLabsTtsProvider
 import com.example.tts.PhoneTtsProvider
+import com.example.tts.SfxAssetRepository
+import com.example.tts.SfxCacheStats
 import com.example.tts.TtsProvider
 import com.example.tts.TtsSynthesisRequest
 import kotlinx.coroutines.CancellationException
@@ -104,6 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore by lazy { SettingsDataStore(appContext) }
     private val galleryRepo by lazy { VideoGalleryRepository(appContext) }
     private val glbRepo by lazy { GlbAssetRepository(appContext) }
+    private val sfxRepo by lazy { SfxAssetRepository(appContext) }
     private val elevenLabsClient by lazy { ElevenLabsClient(appContext) }
 
     val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow
@@ -191,6 +197,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isImportingGlb = MutableStateFlow(false)
     val isImportingGlb: StateFlow<Boolean> = _isImportingGlb.asStateFlow()
 
+    private val _sfxCacheStats = MutableStateFlow(SfxCacheStats(0, 0L))
+    val sfxCacheStats: StateFlow<SfxCacheStats> = _sfxCacheStats.asStateFlow()
+
     private var voiceTestJob: Job? = null
     @Volatile
     private var activeTestTrack: AudioTrack? = null
@@ -234,6 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshVideos()
         refreshGlbModels()
+        refreshSfxCacheStats()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
@@ -285,9 +295,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (state.step == PipelineStep.COMPLETED || state.completedBatchCount > lastCompletedBatchCount) {
                     lastCompletedBatchCount = state.completedBatchCount
                     refreshVideos()
+                    refreshSfxCacheStats()
                 }
                 if (wasRunning && !state.isRunning) {
                     refreshCheckpoint()
+                    refreshSfxCacheStats()
                 } else if (state.canResume || state.step == PipelineStep.COMPLETED || state.step == PipelineStep.IDLE) {
                     refreshCheckpoint()
                 }
@@ -927,7 +939,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun buildDiagnosticLogText(): String {
         val snap = settings.value
         val curProgress = progress.value
-        val secrets = snap.elevenLabsKeys.map { it.key }
+        val secrets = buildList {
+            addAll(snap.elevenLabsKeys.map { it.key })
+            if (snap.effectiveFreesoundApiKey.isNotBlank()) {
+                add(snap.effectiveFreesoundApiKey)
+            }
+        }
         val baseReport = DiagnosticLogBuffer.buildDiagnosticReport(
             progress = curProgress,
             providerName = snap.ttsProvider.displayName,
@@ -1278,11 +1295,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             pronunciationDictionary = snap.pronunciationDictionary
                         )
                     )
-                    out.decodedPcm44100Mono ?: AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
+                    val rawPcm = out.decodedPcm44100Mono ?: AudioPcmStitcher.decodeAudioBytesToPcm44100Mono(
                         audioBytes = out.audioBytes,
                         isWav = out.isWav,
                         tempCacheDir = tempDir
                     )
+                    if (abs(snap.effectiveVoicePitchSemitones) > 0.01f && rawPcm.size >= 128) {
+                        SonicPitchShifter.shiftPitchPcm16Mono(
+                            pcm16Bytes = rawPcm,
+                            sampleRate = AudioPcmStitcher.TARGET_SAMPLE_RATE,
+                            semitones = snap.effectiveVoicePitchSemitones
+                        )
+                    } else {
+                        rawPcm
+                    }
                 }
 
                 if (pcm.isEmpty()) {
@@ -1510,6 +1536,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 narrationSpeed = narrationSpeed
             )
             showMessage("Audio & voice settings saved")
+        }
+    }
+
+    fun setFreesoundApiKey(apiKey: String) {
+        viewModelScope.launch {
+            settingsStore.setFreesoundApiKey(apiKey)
+        }
+    }
+
+    fun refreshSfxCacheStats() {
+        viewModelScope.launch {
+            _sfxCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { sfxRepo.getCacheStats() }.getOrElse { SfxCacheStats(0, 0L) }
+            }
+        }
+    }
+
+    fun clearSfxCache() {
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) {
+                runCatching { sfxRepo.clearCache() }.getOrDefault(0)
+            }
+            _sfxCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { sfxRepo.getCacheStats() }.getOrElse { SfxCacheStats(0, 0L) }
+            }
+            if (cleared > 0) {
+                showMessage("Cleared $cleared cached SFX file(s)")
+            } else {
+                showMessage("SFX cache is already empty")
+            }
+        }
+    }
+
+    fun setSceneTransitionSwooshEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setSceneTransitionSwooshEnabled(enabled)
+        }
+    }
+
+    fun setDarkAmbienceBedEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setDarkAmbienceBedEnabled(enabled)
+        }
+    }
+
+    fun setVoicePitchSemitones(semitones: Float) {
+        viewModelScope.launch {
+            settingsStore.setVoicePitchSemitones(semitones)
+        }
+    }
+
+    fun applyHorrorDocuNoirPreset() {
+        viewModelScope.launch {
+            settingsStore.applyAudioMasteringPreset(
+                voicePitchSemitones = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
+                sceneTransitionSwooshEnabled = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
+                darkAmbienceBedEnabled = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED
+            )
+            showMessage("Applied Horror / Docu Noir preset (-0.85 st, dark ambience ON)")
+        }
+    }
+
+    fun applyExplainerOtherPreset() {
+        viewModelScope.launch {
+            settingsStore.applyAudioMasteringPreset(
+                voicePitchSemitones = AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES,
+                sceneTransitionSwooshEnabled = AudioMasteringPresets.EXPLAINER_OTHER_SWOOSH_ENABLED,
+                darkAmbienceBedEnabled = AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED
+            )
+            showMessage("Applied Explainer / Other Niche preset (0.00 st, swooshes ON)")
         }
     }
 

@@ -31,7 +31,9 @@ data class RenderCheckpoint(
     val sceneWordTimings: List<List<WordTiming>>,
     val completedSegments: List<CheckpointSegment>,
     val pauseReason: String = "",
-    val savedAtMs: Long = System.currentTimeMillis()
+    val savedAtMs: Long = System.currentTimeMillis(),
+    val audioSampleRate: Int = 44100,
+    val audioChannels: Int = 1
 ) {
     fun toSummary(): RenderCheckpointSummary = RenderCheckpointSummary(
         title = title,
@@ -58,6 +60,8 @@ data class RenderCheckpoint(
         obj.put("audio_pcm_file", audioPcmFileName)
         obj.put("pause_reason", pauseReason)
         obj.put("saved_at_ms", savedAtMs)
+        obj.put("audio_sample_rate", audioSampleRate)
+        obj.put("audio_channels", audioChannels)
 
         obj.put("scene_start_ms", JSONArray().apply {
             sceneStartMs.forEach { put(it) }
@@ -151,7 +155,9 @@ data class RenderCheckpoint(
                     sceneWordTimings = timings,
                     completedSegments = segments,
                     pauseReason = obj.optString("pause_reason", ""),
-                    savedAtMs = obj.optLong("saved_at_ms", 0L)
+                    savedAtMs = obj.optLong("saved_at_ms", 0L),
+                    audioSampleRate = obj.optInt("audio_sample_rate", 44100).coerceAtLeast(8000),
+                    audioChannels = obj.optInt("audio_channels", 1).coerceIn(1, 2)
                 )
             }.getOrNull()
         }

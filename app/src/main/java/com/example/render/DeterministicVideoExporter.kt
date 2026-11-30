@@ -62,6 +62,9 @@ class DeterministicVideoExporter(
         const val AUDIO_SAMPLE_RATE = 44100
         const val AUDIO_CHANNELS = 1
         const val AUDIO_BITRATE = 128_000
+        const val MASTER_AUDIO_SAMPLE_RATE = 48000
+        const val MASTER_AUDIO_CHANNELS = 2
+        const val MASTER_AUDIO_BITRATE = 192_000
 
         /**
          * Immediately cleans temporary frame PNG buffers, `frames/` directories, temporary
@@ -137,7 +140,11 @@ class DeterministicVideoExporter(
         sceneEndMs: List<Double> = emptyList(),
         captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
         isWebGlScene: Boolean = false,
-        onThermalCheck: (suspend (framesProcessedInRun: Int) -> Unit)? = null
+        onThermalCheck: (suspend (framesProcessedInRun: Int) -> Unit)? = null,
+        audioPcmFile: File? = null,
+        preMuxedM4aFile: File? = null,
+        audioSampleRate: Int = AUDIO_SAMPLE_RATE,
+        audioChannels: Int = AUDIO_CHANNELS
     ): ExportResult = withContext(Dispatchers.Default) {
         val totalFrames = ceil((totalDurationMs / 1000.0) * VIDEO_FPS).toInt().coerceAtLeast(30)
         val segmentStorageDir = checkpointDir ?: tempCacheDir
@@ -272,7 +279,11 @@ class DeterministicVideoExporter(
                 segments = completedSegments,
                 segmentDir = segmentStorageDir,
                 unifiedPcm44100Mono = unifiedPcm44100Mono,
-                outputMp4File = finalTempMp4File
+                outputMp4File = finalTempMp4File,
+                audioPcmFile = audioPcmFile,
+                preMuxedM4aFile = preMuxedM4aFile,
+                audioSampleRate = audioSampleRate,
+                audioChannels = audioChannels
             )
 
             coroutineContext.ensureActive()
@@ -671,10 +682,15 @@ class DeterministicVideoExporter(
         segments: List<CheckpointSegment>,
         segmentDir: File,
         unifiedPcm44100Mono: ByteArray,
-        outputMp4File: File
+        outputMp4File: File,
+        audioPcmFile: File? = null,
+        preMuxedM4aFile: File? = null,
+        audioSampleRate: Int = AUDIO_SAMPLE_RATE,
+        audioChannels: Int = AUDIO_CHANNELS
     ) {
         val firstSegFile = File(segmentDir, segments.first().fileName)
         var probeExtractor: MediaExtractor? = null
+        var m4aAudioExtractor: MediaExtractor? = null
         var audioEncoder: MediaCodec? = null
         var finalMuxer: MediaMuxer? = null
 
@@ -697,51 +713,170 @@ class DeterministicVideoExporter(
             val safeVideoFormat = videoFormat
                 ?: throw IllegalStateException("Walang video track sa segment ${firstSegFile.name}.")
 
+            val usePreMuxedM4a = preMuxedM4aFile != null && preMuxedM4aFile.exists() && preMuxedM4aFile.length() > 128L
+            finalMuxer = MediaMuxer(outputMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val videoTrackIndex = finalMuxer.addTrack(safeVideoFormat)
+
+            if (usePreMuxedM4a) {
+                m4aAudioExtractor = MediaExtractor().apply {
+                    setDataSource(preMuxedM4aFile!!.absolutePath)
+                }
+                var m4aTrackIdx = -1
+                var m4aFormat: MediaFormat? = null
+                for (i in 0 until m4aAudioExtractor.trackCount) {
+                    val fmt = m4aAudioExtractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        m4aTrackIdx = i
+                        m4aFormat = fmt
+                        break
+                    }
+                }
+                if (m4aTrackIdx < 0 || m4aFormat == null) {
+                    throw IllegalStateException("Walang audio track sa CleanM4aMuxer output.")
+                }
+                m4aAudioExtractor.selectTrack(m4aTrackIdx)
+                val audioTrackIndex = finalMuxer.addTrack(m4aFormat)
+                finalMuxer.start()
+
+                val sampleBuf = ByteBuffer.allocateDirect(2 * 1024 * 1024)
+                val muxInfo = MediaCodec.BufferInfo()
+                var lastWrittenVideoPtsUs = -1L
+
+                for (seg in segments) {
+                    coroutineContext.ensureActive()
+                    val segFile = File(segmentDir, seg.fileName)
+                    val extractor = MediaExtractor()
+                    try {
+                        extractor.setDataSource(segFile.absolutePath)
+                        var segTrack = -1
+                        for (t in 0 until extractor.trackCount) {
+                            val mime = extractor.getTrackFormat(t).getString(MediaFormat.KEY_MIME).orEmpty()
+                            if (mime.startsWith("video/")) {
+                                segTrack = t
+                                break
+                            }
+                        }
+                        if (segTrack < 0) continue
+                        extractor.selectTrack(segTrack)
+
+                        val basePtsUs = seg.startFrame.toLong() * FRAME_DURATION_US
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            sampleBuf.clear()
+                            val sampleSize = extractor.readSampleData(sampleBuf, 0)
+                            if (sampleSize < 0) break
+                            val rawSamplePtsUs = extractor.sampleTime.coerceAtLeast(0L)
+                            var globalPtsUs = basePtsUs + rawSamplePtsUs
+                            if (globalPtsUs <= lastWrittenVideoPtsUs) {
+                                globalPtsUs = lastWrittenVideoPtsUs + FRAME_DURATION_US
+                            }
+                            lastWrittenVideoPtsUs = globalPtsUs
+                            val sampleFlags = extractor.sampleFlags
+                            val codecFlags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                MediaCodec.BUFFER_FLAG_KEY_FRAME
+                            } else {
+                                0
+                            }
+                            muxInfo.set(0, sampleSize, globalPtsUs, codecFlags)
+                            finalMuxer.writeSampleData(videoTrackIndex, sampleBuf, muxInfo)
+                            extractor.advance()
+                        }
+                    } finally {
+                        runCatching { extractor.release() }
+                    }
+                }
+
+                // Stream clean AAC-LC packets from CleanM4aMuxer output
+                val audioSampleBuf = ByteBuffer.allocateDirect(512 * 1024)
+                var lastWrittenAudioPtsUs = -1L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    audioSampleBuf.clear()
+                    val sampleSize = m4aAudioExtractor.readSampleData(audioSampleBuf, 0)
+                    if (sampleSize < 0) break
+                    var ptsUs = m4aAudioExtractor.sampleTime.coerceAtLeast(0L)
+                    if (ptsUs <= lastWrittenAudioPtsUs) {
+                        ptsUs = lastWrittenAudioPtsUs + 1L
+                    }
+                    lastWrittenAudioPtsUs = ptsUs
+                    val aFlags = m4aAudioExtractor.sampleFlags
+                    val codecFlags = if ((aFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else 0
+                    muxInfo.set(0, sampleSize, ptsUs, codecFlags)
+                    finalMuxer.writeSampleData(audioTrackIndex, audioSampleBuf, muxInfo)
+                    m4aAudioExtractor.advance()
+                }
+
+                finalMuxer.stop()
+                return
+            }
+
+            // Fallback / direct PCM encoding path (supports both 44.1k mono ByteArray and streaming 48k stereo File)
+            val safeSampleRate = audioSampleRate.coerceAtLeast(8000)
+            val safeChannels = audioChannels.coerceIn(1, 2)
+            val frameStrideBytes = safeChannels * 2
+            val bitrate = if (safeChannels >= 2 || safeSampleRate >= 48000) MASTER_AUDIO_BITRATE else AUDIO_BITRATE
+
+            val pcmBytesToEncode: ByteArray = if (audioPcmFile != null && audioPcmFile.exists()) {
+                audioPcmFile.readBytes()
+            } else {
+                unifiedPcm44100Mono
+            }
+
             val audioFormat = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC,
-                AUDIO_SAMPLE_RATE,
-                AUDIO_CHANNELS
+                safeSampleRate,
+                safeChannels
             ).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
             }
             audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             audioEncoder.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             audioEncoder.start()
 
-            finalMuxer = MediaMuxer(outputMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val videoTrackIndex = finalMuxer.addTrack(safeVideoFormat)
             var audioTrackIndex = -1
             var muxerStarted = false
             val pendingAudio = mutableListOf<PendingPacket>()
 
             var pcmOffset = 0
-            var audioSamplesFed = 0L
+            var audioFramesFed = 0L
             var audioInputDone = false
             var audioOutputDone = false
             val audioBufferInfo = MediaCodec.BufferInfo()
 
             fun feedAudioStep(allowEos: Boolean) {
                 if (audioInputDone) return
-                if (!allowEos && pcmOffset >= unifiedPcm44100Mono.size) return
+                if (!allowEos && pcmOffset >= pcmBytesToEncode.size) return
                 val inIdx = audioEncoder.dequeueInputBuffer(5_000)
                 if (inIdx >= 0) {
                     val inBuf = audioEncoder.getInputBuffer(inIdx)!!
                     inBuf.clear()
-                    if (pcmOffset >= unifiedPcm44100Mono.size) {
-                        val ptsUs = (audioSamplesFed * 1_000_000L) / AUDIO_SAMPLE_RATE
+                    if (pcmOffset >= pcmBytesToEncode.size) {
+                        val ptsUs = (audioFramesFed * 1_000_000L) / safeSampleRate
                         audioEncoder.queueInputBuffer(
                             inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                         )
                         audioInputDone = true
                     } else {
-                        val toCopy = minOf(inBuf.remaining(), unifiedPcm44100Mono.size - pcmOffset)
-                        inBuf.put(unifiedPcm44100Mono, pcmOffset, toCopy)
-                        val ptsUs = (audioSamplesFed * 1_000_000L) / AUDIO_SAMPLE_RATE
-                        pcmOffset += toCopy
-                        audioSamplesFed += (toCopy / 2)
-                        audioEncoder.queueInputBuffer(inIdx, 0, toCopy, ptsUs, 0)
+                        val rawCap = minOf(inBuf.remaining(), pcmBytesToEncode.size - pcmOffset)
+                        val toCopy = (rawCap / frameStrideBytes) * frameStrideBytes
+                        if (toCopy <= 0) {
+                            val ptsUs = (audioFramesFed * 1_000_000L) / safeSampleRate
+                            audioEncoder.queueInputBuffer(
+                                inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            audioInputDone = true
+                        } else {
+                            inBuf.put(pcmBytesToEncode, pcmOffset, toCopy)
+                            val ptsUs = (audioFramesFed * 1_000_000L) / safeSampleRate
+                            pcmOffset += toCopy
+                            audioFramesFed += (toCopy / frameStrideBytes)
+                            audioEncoder.queueInputBuffer(inIdx, 0, toCopy, ptsUs, 0)
+                        }
                     }
                 }
             }
@@ -793,7 +928,7 @@ class DeterministicVideoExporter(
             var primeTries = 0
             while (audioTrackIndex == -1 && primeTries < 60) {
                 coroutineContext.ensureActive()
-                if (pcmOffset < unifiedPcm44100Mono.size) {
+                if (pcmOffset < pcmBytesToEncode.size) {
                     feedAudioStep(allowEos = false)
                 } else {
                     feedAudioStep(allowEos = true)
@@ -860,7 +995,7 @@ class DeterministicVideoExporter(
             while (!audioOutputDone) {
                 coroutineContext.ensureActive()
                 if (!audioInputDone) {
-                    feedAudioStep(allowEos = pcmOffset >= unifiedPcm44100Mono.size)
+                    feedAudioStep(allowEos = pcmOffset >= pcmBytesToEncode.size)
                 }
                 drainAudioStep(10_000)
                 audioStalls++
@@ -872,6 +1007,7 @@ class DeterministicVideoExporter(
             finalMuxer.stop()
         } finally {
             runCatching { probeExtractor?.release() }
+            runCatching { m4aAudioExtractor?.release() }
             runCatching { audioEncoder?.stop() }
             runCatching { audioEncoder?.release() }
             runCatching { finalMuxer?.release() }

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AudioMasteringPresets
 import com.example.model.CaptionStylePreset
 import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.Doctor3dReport
@@ -62,6 +63,10 @@ class SettingsDataStore(private val context: Context) {
         val SAFE_3D_MODE = stringPreferencesKey("safe_3d_mode")
         val DOCTOR_3D_REPORT_JSON = stringPreferencesKey("doctor_3d_report_json")
         val REMEMBERED_3D_TIER = stringPreferencesKey("remembered_3d_tier")
+        val FREESOUND_API_KEY = stringPreferencesKey("freesound_api_key")
+        val SCENE_TRANSITION_SWOOSH_ENABLED = booleanPreferencesKey("scene_transition_swoosh_enabled")
+        val DARK_AMBIENCE_BED_ENABLED = booleanPreferencesKey("dark_ambience_bed_enabled")
+        val VOICE_PITCH_SEMITONES = floatPreferencesKey("voice_pitch_semitones")
     }
 
     private fun cleanCredential(raw: String?): String =
@@ -96,7 +101,19 @@ class SettingsDataStore(private val context: Context) {
                     captionStyle = CaptionStylePreset.fromRaw(prefs[Keys.CAPTION_STYLE]),
                     safe3dMode = Safe3dMode.fromRaw(prefs[Keys.SAFE_3D_MODE]),
                     doctor3dReport = parseDoctor3dReport(prefs[Keys.DOCTOR_3D_REPORT_JSON]),
-                    rememberedDevice3dTier = Safe3dTier.fromRaw(prefs[Keys.REMEMBERED_3D_TIER])
+                    rememberedDevice3dTier = Safe3dTier.fromRaw(prefs[Keys.REMEMBERED_3D_TIER]),
+                    freesoundApiKey = cleanCredential(prefs[Keys.FREESOUND_API_KEY]),
+                    sceneTransitionSwooshEnabled = prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED]
+                        ?: AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
+                    darkAmbienceBedEnabled = prefs[Keys.DARK_AMBIENCE_BED_ENABLED]
+                        ?: AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+                    voicePitchSemitones = (
+                        prefs[Keys.VOICE_PITCH_SEMITONES]
+                            ?: AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES
+                        ).coerceIn(
+                        AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+                        AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+                    )
                 )
             }.getOrElse { StudioSettings() }
         }
@@ -331,6 +348,55 @@ class SettingsDataStore(private val context: Context) {
             } else {
                 prefs[Keys.REMEMBERED_3D_TIER] = tier.storageKey
             }
+        }
+    }
+
+    suspend fun setFreesoundApiKey(apiKey: String) {
+        val clean = cleanCredential(apiKey)
+        context.settingsDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.FREESOUND_API_KEY)
+            } else {
+                prefs[Keys.FREESOUND_API_KEY] = clean
+            }
+        }
+    }
+
+    suspend fun setSceneTransitionSwooshEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDarkAmbienceBedEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setVoicePitchSemitones(semitones: Float) {
+        val clamped = semitones.coerceIn(
+            AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+            AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+        )
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOICE_PITCH_SEMITONES] = clamped
+        }
+    }
+
+    suspend fun applyAudioMasteringPreset(
+        voicePitchSemitones: Float,
+        sceneTransitionSwooshEnabled: Boolean,
+        darkAmbienceBedEnabled: Boolean
+    ) {
+        val clamped = voicePitchSemitones.coerceIn(
+            AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
+            AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
+        )
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOICE_PITCH_SEMITONES] = clamped
+            prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED] = sceneTransitionSwooshEnabled
+            prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = darkAmbienceBedEnabled
         }
     }
 
