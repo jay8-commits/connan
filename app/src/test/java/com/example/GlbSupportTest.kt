@@ -362,10 +362,119 @@ class GlbSupportTest {
         assertEquals(1, fallbackCalls)
     }
 
-    // ---- 6. Bundled GLTFLoader.js asset verification ----
+    // ---- 6. Remote .glb URL matching, deterministic caching & validation ----
 
     @Test
-    fun bundledGltfLoaderAsset_isPresentNonModuleAndAttachesToThreeGlobal() {
+    fun remoteGlbUrlMatchingAndDeterministicCacheFilename_handlesQueryParamsAndExcludesTfAsset() {
+        assertTrue(GlbAssetRepository.isRemoteGlbUrl("https://cdn.example.com/models/hero.glb"))
+        assertTrue(GlbAssetRepository.isRemoteGlbUrl("https://cdn.example.com/models/Robot%20Model.GLB?v=123&token=abc"))
+        assertFalse(GlbAssetRepository.isRemoteGlbUrl("http://cdn.example.com/models/hero.glb"))
+        assertFalse(GlbAssetRepository.isRemoteGlbUrl("https://appassets.androidplatform.net/tf-asset/hero.glb"))
+        assertFalse(GlbAssetRepository.isRemoteGlbUrl("https://cdn.example.com/models/hero.gltf"))
+
+        val urlA = "https://cdn.example.com/assets/Robot%20Hero.glb?v=123&token=abc"
+        val urlB = "https://cdn.example.com/assets/Robot%20Hero.glb?v=124&token=abc"
+        val nameA1 = GlbAssetRepository.computeRemoteCacheFilename(urlA)
+        val nameA2 = GlbAssetRepository.computeRemoteCacheFilename(urlA)
+        val nameB = GlbAssetRepository.computeRemoteCacheFilename(urlB)
+
+        assertEquals(nameA1, nameA2)
+        assertTrue("Expected sanitized prefix: $nameA1", Regex("""^Robot_Hero_[0-9a-f]{8}\.glb$""").matches(nameA1))
+        assertTrue("Different query strings must hash differently", nameA1 != nameB)
+        assertTrue(GlbAssetRepository.isValidAssetFilename(nameA1))
+    }
+
+    @Test
+    fun resolveOrDownloadRemoteGlb_cachesValidGlbAndRejectsInvalidOrDraco() {
+        val assetsDir = tempFolder.newFolder("tf_assets_remote")
+        val remoteUrl = "https://cdn.example.com/models/Knight.glb?rev=2"
+        val expectedCacheName = GlbAssetRepository.computeRemoteCacheFilename(remoteUrl)
+        val validGlbBytes = buildSyntheticGlb(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+              "accessors": [{"count": 120}, {"count": 300}]
+            }
+            """.trimIndent()
+        )
+
+        var downloadCalls = 0
+        val firstResult = GlbAssetRepository.resolveOrDownloadRemoteGlb(
+            assetsDir = assetsDir,
+            rawUrl = remoteUrl,
+            downloader = { _, tmpFile ->
+                downloadCalls++
+                tmpFile.writeBytes(validGlbBytes)
+            }
+        )
+        assertEquals(1, downloadCalls)
+        assertFalse(firstResult.fromCache)
+        assertEquals(expectedCacheName, firstResult.cacheFilename)
+        assertTrue(firstResult.cacheFile?.isFile == true)
+        assertTrue(firstResult.cacheFile!!.readBytes().contentEquals(validGlbBytes))
+        assertEquals(null, firstResult.errorMessage)
+
+        // Second call hits local cache without invoking downloader
+        val secondResult = GlbAssetRepository.resolveOrDownloadRemoteGlb(
+            assetsDir = assetsDir,
+            rawUrl = remoteUrl,
+            downloader = { _, _ -> error("Downloader must not run on cache hit") }
+        )
+        assertTrue(secondResult.fromCache)
+        assertEquals(firstResult.cacheFile, secondResult.cacheFile)
+        assertEquals(1, downloadCalls)
+
+        // Unsupported Draco extension must be rejected and NOT cached
+        val dracoUrl = "https://cdn.example.com/models/draco_mesh.glb"
+        val dracoBytes = buildSyntheticGlb(
+            """{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}"""
+        )
+        val dracoResult = GlbAssetRepository.resolveOrDownloadRemoteGlb(
+            assetsDir = assetsDir,
+            rawUrl = dracoUrl,
+            downloader = { _, tmp -> tmp.writeBytes(dracoBytes) }
+        )
+        assertEquals(null, dracoResult.cacheFile)
+        assertTrue(dracoResult.errorMessage?.contains("KHR_draco_mesh_compression") == true)
+        assertFalse(File(assetsDir, dracoResult.cacheFilename).exists())
+        assertTrue(assetsDir.listFiles()?.none { it.name.endsWith(".tmp") } == true)
+    }
+
+    @Test
+    fun preflightValidator_allowsUncachedRemoteGlbAndValidatesCachedRemoteGlb() {
+        val assetsDir = tempFolder.newFolder("tf_assets_remote_preflight")
+        val remoteUrl = "https://cdn.example.com/chars/hero.glb?v=1"
+        val html = """
+            <html><body><script>
+              window.__toonforgeReady = false;
+              const r = new THREE.WebGLRenderer();
+              const l = new THREE.GLTFLoader();
+              l.load('$remoteUrl', function() { window.__toonforgeReady = true; });
+            </script></body></html>
+        """.trimIndent()
+
+        // Uncached remote GLB is permitted without EXTERNAL_URL or TF_ASSET_MISSING errors
+        val uncachedReport = Safe3dSupport.runStatic3dHtmlChecks(html, tfAssetsDir = assetsDir)
+        assertFalse("Unexpected errors: ${uncachedReport.errors}", uncachedReport.hasErrors)
+        assertEquals(1, uncachedReport.glbModels.size)
+        assertTrue(uncachedReport.glbModels.first().isRemoteAutoDownload)
+        assertFalse(uncachedReport.glbModels.first().isImported)
+
+        // When cached copy is corrupt or uses Draco, validator catches it
+        val cacheName = GlbAssetRepository.computeRemoteCacheFilename(remoteUrl)
+        File(assetsDir, cacheName).writeBytes(
+            buildSyntheticGlb("""{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}""")
+        )
+        val cachedBadReport = Safe3dSupport.runStatic3dHtmlChecks(html, tfAssetsDir = assetsDir)
+        assertTrue(cachedBadReport.glbModels.first().isImported)
+        assertTrue(cachedBadReport.errors.any { it.code == "GLB_UNSUPPORTED_EXTENSION" })
+    }
+
+    // ---- 7. Bundled GLTFLoader.js asset verification ----
+
+    @Test
+    fun bundledGltfLoaderAsset_isPresentNonModuleUsesEs6ClassesAndNoDeprecatedLoaderUtils() {
         val candidates = listOf(
             File("src/main/assets/GLTFLoader.js"),
             File("app/src/main/assets/GLTFLoader.js")
@@ -375,6 +484,19 @@ class GlbSupportTest {
 
         val js = loaderFile!!.readText(Charsets.UTF_8)
         assertTrue("GLTFLoader.js must attach THREE.GLTFLoader", js.contains("THREE.GLTFLoader = GLTFLoader"))
+        assertTrue("GLTFLoader must extend THREE.Loader via ES6 class", js.contains("class GLTFLoader extends THREE.Loader"))
+        assertTrue("GLTFLoader constructor must call super(manager)", js.contains("super( manager )") || js.contains("super(manager)"))
+        assertTrue("GLTFCubicSplineInterpolant must extend THREE.Interpolant", js.contains("class GLTFCubicSplineInterpolant extends THREE.Interpolant"))
+        assertTrue("GLTFLoader must use TextDecoder for JSON decoding", js.contains("new TextDecoder().decode"))
+
+        assertFalse(
+            "GLTFLoader.js must NEVER invoke THREE.* constructors with .call(this)",
+            Regex("""THREE\.[A-Za-z0-9_]+\.call\(\s*this\b""").containsMatchIn(js)
+        )
+        assertFalse(
+            "GLTFLoader.js must NOT call deprecated THREE.LoaderUtils.decodeText",
+            js.contains("LoaderUtils.decodeText")
+        )
         assertFalse(
             "GLTFLoader.js must not use ES module import statements",
             Regex("""(?m)^\s*import\s+""").containsMatchIn(js)

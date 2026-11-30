@@ -954,7 +954,12 @@ class VideoGenerationService : Service() {
                 )
                 staticReport.glbModels.forEach { glb ->
                     val meta = glb.metadata
-                    if (!glb.isValidFilename || !glb.isImported) {
+                    if (glb.isRemoteAutoDownload && !glb.isImported) {
+                        DiagnosticLogBuffer.record(
+                            "TF_ASSET",
+                            "Remote GLB will auto-download & cache on load: ${glb.filename}"
+                        )
+                    } else if (!glb.isValidFilename || !glb.isImported) {
                         DiagnosticLogBuffer.record(
                             "TF_ASSET",
                             "Missing or invalid referenced GLB: ${glb.filename}",

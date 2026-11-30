@@ -15,59 +15,57 @@
 
 	}
 
-	function GLTFLoader( manager ) {
+	class GLTFLoader extends THREE.Loader {
 
-		THREE.Loader.call( this, manager );
+		constructor( manager ) {
 
-		this.dracoLoader = null;
-		this.ktx2Loader = null;
-		this.meshoptDecoder = null;
+			super( manager );
 
-		this.pluginCallbacks = [];
+			this.dracoLoader = null;
+			this.ktx2Loader = null;
+			this.meshoptDecoder = null;
 
-		this.register( function ( parser ) {
+			this.pluginCallbacks = [];
 
-			return new GLTFMaterialsClearcoatExtension( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFMaterialsClearcoatExtension( parser );
 
-		this.register( function ( parser ) {
+			} );
 
-			return new GLTFTextureBasisUExtension( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFTextureBasisUExtension( parser );
 
-		this.register( function ( parser ) {
+			} );
 
-			return new GLTFTextureWebPExtension( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFTextureWebPExtension( parser );
 
-		this.register( function ( parser ) {
+			} );
 
-			return new GLTFMaterialsTransmissionExtension( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFMaterialsTransmissionExtension( parser );
 
-		this.register( function ( parser ) {
+			} );
 
-			return new GLTFLightsExtension( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFLightsExtension( parser );
 
-		this.register( function ( parser ) {
+			} );
 
-			return new GLTFMeshoptCompression( parser );
+			this.register( function ( parser ) {
 
-		} );
+				return new GLTFMeshoptCompression( parser );
 
-	}
+			} );
 
-	GLTFLoader.prototype = Object.assign( Object.create( THREE.Loader.prototype ), {
+		}
 
-		constructor: GLTFLoader,
-
-		load: function ( url, onLoad, onProgress, onError ) {
+		load( url, onLoad, onProgress, onError ) {
 
 			var scope = this;
 
@@ -133,36 +131,36 @@
 
 			}, onProgress, _onError );
 
-		},
+		}
 
-		setDRACOLoader: function ( dracoLoader ) {
+		setDRACOLoader( dracoLoader ) {
 
 			this.dracoLoader = dracoLoader;
 			return this;
 
-		},
+		}
 
-		setDDSLoader: function () {
+		setDDSLoader() {
 
 			throw new Error( 'THREE.GLTFLoader: "MSFT_texture_dds" no longer supported. Please update to use KTX2.' );
 
-		},
+		}
 
-		setKTX2Loader: function ( ktx2Loader ) {
+		setKTX2Loader( ktx2Loader ) {
 
 			this.ktx2Loader = ktx2Loader;
 			return this;
 
-		},
+		}
 
-		setMeshoptDecoder: function ( meshoptDecoder ) {
+		setMeshoptDecoder( meshoptDecoder ) {
 
 			this.meshoptDecoder = meshoptDecoder;
 			return this;
 
-		},
+		}
 
-		register: function ( callback ) {
+		register( callback ) {
 
 			if ( this.pluginCallbacks.indexOf( callback ) === - 1 ) {
 
@@ -172,9 +170,9 @@
 
 			return this;
 
-		},
+		}
 
-		unregister: function ( callback ) {
+		unregister( callback ) {
 
 			if ( this.pluginCallbacks.indexOf( callback ) !== - 1 ) {
 
@@ -184,9 +182,9 @@
 
 			return this;
 
-		},
+		}
 
-		parse: function ( data, path, onLoad, onError ) {
+		parse( data, path, onLoad, onError ) {
 
 			var content;
 			var extensions = {};
@@ -198,7 +196,7 @@
 
 			} else {
 
-				var magic = THREE.LoaderUtils.decodeText( new Uint8Array( data, 0, 4 ) );
+				var magic = new TextDecoder().decode( new Uint8Array( data, 0, 4 ) );
 
 				if ( magic === BINARY_EXTENSION_HEADER_MAGIC ) {
 
@@ -217,7 +215,7 @@
 
 				} else {
 
-					content = THREE.LoaderUtils.decodeText( new Uint8Array( data ) );
+					content = new TextDecoder().decode( new Uint8Array( data ) );
 
 				}
 
@@ -299,9 +297,9 @@
 			parser.setPlugins( plugins );
 			parser.parse( onLoad, onError );
 
-		},
+		}
 
-		parseAsync: function ( data, path ) {
+		parseAsync( data, path ) {
 
 			var scope = this;
 
@@ -313,7 +311,7 @@
 
 		}
 
-	} );
+	}
 
 	/* GLTFREGISTRY */
 
@@ -766,7 +764,7 @@
 		var headerView = new DataView( data, 0, BINARY_EXTENSION_HEADER_LENGTH );
 
 		this.header = {
-			magic: THREE.LoaderUtils.decodeText( new Uint8Array( data.slice( 0, 4 ) ) ),
+			magic: new TextDecoder().decode( new Uint8Array( data.slice( 0, 4 ) ) ),
 			version: headerView.getUint32( 4, true ),
 			length: headerView.getUint32( 8, true )
 		};
@@ -796,7 +794,7 @@
 			if ( chunkType === BINARY_EXTENSION_CHUNK_TYPES.JSON ) {
 
 				var contentArray = new Uint8Array( data, BINARY_EXTENSION_HEADER_LENGTH + chunkIndex, chunkLength );
-				this.content = THREE.LoaderUtils.decodeText( contentArray );
+				this.content = new TextDecoder().decode( contentArray );
 
 			} else if ( chunkType === BINARY_EXTENSION_CHUNK_TYPES.BIN ) {
 
@@ -1037,106 +1035,117 @@
 	/********** INTERPOLATION ********/
 	/*********************************/
 
-	function GLTFCubicSplineInterpolant( parameterPositions, sampleValues, sampleSize, resultBuffer ) {
+	class GLTFCubicSplineInterpolant extends THREE.Interpolant {
 
-		THREE.Interpolant.call( this, parameterPositions, sampleValues, sampleSize, resultBuffer );
+		constructor( parameterPositions, sampleValues, sampleSize, resultBuffer ) {
+
+			super( parameterPositions, sampleValues, sampleSize, resultBuffer );
+
+		}
+
+		copySampleValue_( index ) {
+
+			var result = this.resultBuffer,
+				values = this.sampleValues,
+				valueSize = this.valueSize,
+				offset = index * valueSize * 3 + valueSize;
+
+			for ( var i = 0; i !== valueSize; i ++ ) {
+
+				result[ i ] = values[ offset + i ];
+
+			}
+
+			return result;
+
+		}
+
+		beforeStart_( index ) {
+
+			return this.copySampleValue_( index );
+
+		}
+
+		afterEnd_( index ) {
+
+			return this.copySampleValue_( index );
+
+		}
+
+		interpolate_( i1, t0, t, t1 ) {
+
+			var result = this.resultBuffer;
+			var values = this.sampleValues;
+			var stride = this.valueSize;
+
+			var stride2 = stride * 2;
+			var stride3 = stride * 3;
+
+			var td = t1 - t0;
+
+			var p = ( t - t0 ) / td;
+			var pp = p * p;
+			var ppp = pp * p;
+
+			var offset1 = i1 * stride3;
+			var offset0 = offset1 - stride3;
+
+			var s2 = - 2 * ppp + 3 * pp;
+			var s3 = ppp - pp;
+			var s0 = 1 - s2;
+			var s1 = s3 - pp + p;
+
+			for ( var i = 0; i !== stride; i ++ ) {
+
+				var p0 = values[ offset0 + i + stride ];
+				var m0 = values[ offset0 + i + stride2 ] * td;
+				var p1 = values[ offset1 + i + stride ];
+				var m1 = values[ offset1 + i ] * td;
+
+				result[ i ] = s0 * p0 + s1 * m0 + s2 * p1 + s3 * m1;
+
+			}
+
+			return result;
+
+		}
 
 	}
 
-	GLTFCubicSplineInterpolant.prototype = Object.create( THREE.Interpolant.prototype );
-	GLTFCubicSplineInterpolant.prototype.constructor = GLTFCubicSplineInterpolant;
+	class GLTFCubicSplineQuaternionInterpolant extends GLTFCubicSplineInterpolant {
 
-	GLTFCubicSplineInterpolant.prototype.copySampleValue_ = function ( index ) {
+		constructor( parameterPositions, sampleValues, sampleSize, resultBuffer ) {
 
-		var result = this.resultBuffer,
-			values = this.sampleValues,
-			valueSize = this.valueSize,
-			offset = index * valueSize * 3 + valueSize;
-
-		for ( var i = 0; i !== valueSize; i ++ ) {
-
-			result[ i ] = values[ offset + i ];
+			super( parameterPositions, sampleValues, sampleSize, resultBuffer );
 
 		}
 
-		return result;
+		interpolate_( i1, t0, t, t1 ) {
 
-	};
+			var result = super.interpolate_( i1, t0, t, t1 );
+			var x = result[ 0 ], y = result[ 1 ], z = result[ 2 ], w = result[ 3 ];
+			var len = Math.sqrt( x * x + y * y + z * z + w * w );
+			if ( len === 0 ) {
 
-	GLTFCubicSplineInterpolant.prototype.beforeStart_ = GLTFCubicSplineInterpolant.prototype.copySampleValue_;
-	GLTFCubicSplineInterpolant.prototype.afterEnd_ = GLTFCubicSplineInterpolant.prototype.copySampleValue_;
+				result[ 0 ] = 0;
+				result[ 1 ] = 0;
+				result[ 2 ] = 0;
+				result[ 3 ] = 1;
 
-	GLTFCubicSplineInterpolant.prototype.interpolate_ = function ( i1, t0, t, t1 ) {
+			} else {
 
-		var result = this.resultBuffer;
-		var values = this.sampleValues;
-		var stride = this.valueSize;
+				len = 1 / len;
+				result[ 0 ] = x * len;
+				result[ 1 ] = y * len;
+				result[ 2 ] = z * len;
+				result[ 3 ] = w * len;
 
-		var stride2 = stride * 2;
-		var stride3 = stride * 3;
-
-		var td = t1 - t0;
-
-		var p = ( t - t0 ) / td;
-		var pp = p * p;
-		var ppp = pp * p;
-
-		var offset1 = i1 * stride3;
-		var offset0 = offset1 - stride3;
-
-		var s2 = - 2 * ppp + 3 * pp;
-		var s3 = ppp - pp;
-		var s0 = 1 - s2;
-		var s1 = s3 - pp + p;
-
-		for ( var i = 0; i !== stride; i ++ ) {
-
-			var p0 = values[ offset0 + i + stride ];
-			var m0 = values[ offset0 + i + stride2 ] * td;
-			var p1 = values[ offset1 + i + stride ];
-			var m1 = values[ offset1 + i ] * td;
-
-			result[ i ] = s0 * p0 + s1 * m0 + s2 * p1 + s3 * m1;
+			}
+			return result;
 
 		}
-
-		return result;
-
-	};
-
-	function GLTFCubicSplineQuaternionInterpolant( parameterPositions, sampleValues, sampleSize, resultBuffer ) {
-
-		GLTFCubicSplineInterpolant.call( this, parameterPositions, sampleValues, sampleSize, resultBuffer );
 
 	}
-
-	GLTFCubicSplineQuaternionInterpolant.prototype = Object.create( GLTFCubicSplineInterpolant.prototype );
-	GLTFCubicSplineQuaternionInterpolant.prototype.constructor = GLTFCubicSplineQuaternionInterpolant;
-
-	GLTFCubicSplineQuaternionInterpolant.prototype.interpolate_ = function () {
-
-		var result = GLTFCubicSplineInterpolant.prototype.interpolate_.apply( this, arguments );
-		var x = result[ 0 ], y = result[ 1 ], z = result[ 2 ], w = result[ 3 ];
-		var len = Math.sqrt( x * x + y * y + z * z + w * w );
-		if ( len === 0 ) {
-
-			result[ 0 ] = 0;
-			result[ 1 ] = 0;
-			result[ 2 ] = 0;
-			result[ 3 ] = 1;
-
-		} else {
-
-			len = 1 / len;
-			result[ 0 ] = x * len;
-			result[ 1 ] = y * len;
-			result[ 2 ] = z * len;
-			result[ 3 ] = w * len;
-
-		}
-		return result;
-
-	};
 
 	/*********************************/
 	/********** CONSTANTS ************/

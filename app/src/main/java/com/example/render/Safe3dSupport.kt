@@ -435,7 +435,8 @@ object Safe3dSupport {
                 val lower = url.lowercase(Locale.US)
                 lower.startsWith("http://www.w3.org/") ||
                     lower.startsWith("https://www.w3.org/") ||
-                    lower.startsWith(GlbAssetRepository.TF_ASSET_URL_PREFIX.lowercase(Locale.US))
+                    lower.startsWith(GlbAssetRepository.TF_ASSET_URL_PREFIX.lowercase(Locale.US)) ||
+                    GlbAssetRepository.isRemoteGlbUrl(url)
             }
             .distinct()
             .toList()

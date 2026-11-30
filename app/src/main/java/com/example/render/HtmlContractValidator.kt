@@ -8,7 +8,8 @@ data class GlbReferencedAssetSummary(
     val filename: String,
     val isValidFilename: Boolean,
     val isImported: Boolean,
-    val metadata: GlbMetadata? = null
+    val metadata: GlbMetadata? = null,
+    val isRemoteAutoDownload: Boolean = false
 )
 
 data class GlbContractValidationResult(
@@ -72,6 +73,47 @@ object HtmlContractValidator {
         val rawUrls = GlbAssetRepository.extractTfAssetUrlsFromHtml(htmlDocument)
         var totalTriangles = 0L
 
+        fun validateParsedMetadata(name: String, meta: GlbMetadata) {
+            if (!meta.isValidGlb) {
+                errors.add(
+                    Html3dStaticIssue(
+                        StaticCheckSeverity.ERROR,
+                        "GLB_INVALID",
+                        "Imported model '$name' is not a valid glTF 2.0 GLB: ${meta.errorMessage ?: "Invalid binary"}."
+                    )
+                )
+                return
+            }
+            if (meta.unsupportedExtensionsRequired.isNotEmpty()) {
+                errors.add(
+                    Html3dStaticIssue(
+                        StaticCheckSeverity.ERROR,
+                        "GLB_UNSUPPORTED_EXTENSION",
+                        "Model '$name' requires unsupported extension(s): ${meta.unsupportedExtensionsRequired.joinToString(", ")}. Re-export without Draco/BasisU/Meshopt compression."
+                    )
+                )
+            }
+            if (meta.fileSizeBytes > GlbBinaryParser.WARN_FILE_SIZE_BYTES) {
+                warnings.add(
+                    Html3dStaticIssue(
+                        StaticCheckSeverity.WARN,
+                        "GLB_LARGE_FILE",
+                        "Model '$name' is ${GlbBinaryParser.formatBytes(meta.fileSizeBytes)} (> 10 MB); large GLB files may strain mobile WebView memory."
+                    )
+                )
+            }
+            if (meta.estimatedTriangles > GlbBinaryParser.WARN_SINGLE_MODEL_TRIANGLES) {
+                warnings.add(
+                    Html3dStaticIssue(
+                        StaticCheckSeverity.WARN,
+                        "GLB_HIGH_TRIANGLES",
+                        "Model '$name' has ~${meta.estimatedTriangles} triangles (> 30,000); consider simplifying geometry."
+                    )
+                )
+            }
+            totalTriangles += meta.estimatedTriangles
+        }
+
         for (rawUrl in rawUrls) {
             when (val match = GlbAssetRepository.parseTfAssetRequestUrl(rawUrl)) {
                 TfAssetUrlMatch.NotTfAsset -> Unit
@@ -129,46 +171,39 @@ object HtmlContractValidator {
                                 metadata = meta
                             )
                         )
-                        if (!meta.isValidGlb) {
-                            errors.add(
-                                Html3dStaticIssue(
-                                    StaticCheckSeverity.ERROR,
-                                    "GLB_INVALID",
-                                    "Imported model '${match.filename}' is not a valid glTF 2.0 GLB: ${meta.errorMessage ?: "Invalid binary"}."
-                                )
-                            )
-                        } else {
-                            if (meta.unsupportedExtensionsRequired.isNotEmpty()) {
-                                errors.add(
-                                    Html3dStaticIssue(
-                                        StaticCheckSeverity.ERROR,
-                                        "GLB_UNSUPPORTED_EXTENSION",
-                                        "Model '${match.filename}' requires unsupported extension(s): ${meta.unsupportedExtensionsRequired.joinToString(", ")}. Re-export without Draco/BasisU/Meshopt compression."
-                                    )
-                                )
-                            }
-                            if (meta.fileSizeBytes > GlbBinaryParser.WARN_FILE_SIZE_BYTES) {
-                                warnings.add(
-                                    Html3dStaticIssue(
-                                        StaticCheckSeverity.WARN,
-                                        "GLB_LARGE_FILE",
-                                        "Model '${match.filename}' is ${GlbBinaryParser.formatBytes(meta.fileSizeBytes)} (> 10 MB); large GLB files may strain mobile WebView memory."
-                                    )
-                                )
-                            }
-                            if (meta.estimatedTriangles > GlbBinaryParser.WARN_SINGLE_MODEL_TRIANGLES) {
-                                warnings.add(
-                                    Html3dStaticIssue(
-                                        StaticCheckSeverity.WARN,
-                                        "GLB_HIGH_TRIANGLES",
-                                        "Model '${match.filename}' has ~${meta.estimatedTriangles} triangles (> 30,000); consider simplifying geometry."
-                                    )
-                                )
-                            }
-                            totalTriangles += meta.estimatedTriangles
-                        }
+                        validateParsedMetadata(match.filename, meta)
                     }
                 }
+            }
+        }
+
+        // Also inspect remote https:// .glb URLs (allowed without local import; validate if cached)
+        val remoteGlbUrls = GlbAssetRepository.extractRemoteGlbUrlsFromHtml(htmlDocument)
+        for (remoteUrl in remoteGlbUrls) {
+            val cacheFilename = GlbAssetRepository.computeRemoteCacheFilename(remoteUrl)
+            val cachedFile = tfAssetsDir?.let { GlbAssetRepository.resolveAssetFile(it, cacheFilename) }
+            if (cachedFile != null && cachedFile.isFile) {
+                val meta = GlbBinaryParser.parseFile(cachedFile)
+                summaries.add(
+                    GlbReferencedAssetSummary(
+                        filename = cacheFilename,
+                        isValidFilename = true,
+                        isImported = true,
+                        metadata = meta,
+                        isRemoteAutoDownload = true
+                    )
+                )
+                validateParsedMetadata(cacheFilename, meta)
+            } else {
+                summaries.add(
+                    GlbReferencedAssetSummary(
+                        filename = cacheFilename,
+                        isValidFilename = true,
+                        isImported = false,
+                        metadata = null,
+                        isRemoteAutoDownload = true
+                    )
+                )
             }
         }
 

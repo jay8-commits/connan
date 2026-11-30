@@ -571,19 +571,23 @@ fun Static3dHtmlCheckCard(
                             val meta = glb.metadata
                             val summaryText = when {
                                 !glb.isValidFilename -> "${glb.filename}: invalid filename"
+                                !glb.isImported && glb.isRemoteAutoDownload ->
+                                    "${glb.filename}: remote .glb (auto-downloads & caches on load)"
                                 !glb.isImported -> "${glb.filename}: missing (import in Models tab)"
                                 meta != null && meta.isValidGlb ->
                                     "${glb.filename} (${com.example.render.GlbBinaryParser.formatBytes(meta.fileSizeBytes)}, ${meta.magicString} v${meta.version}): ${meta.meshCount} meshes, ${meta.materialCount} mats, ${meta.textureCount} tex, ${meta.animationCount} anims, ~${meta.estimatedTriangles} tris"
                                 else -> "${glb.filename}: invalid GLB (${meta?.errorMessage ?: "error"})"
                             }
+                            val textColor = when {
+                                glb.isRemoteAutoDownload && !glb.isImported -> MaterialTheme.colorScheme.onSurface
+                                glb.isImported && meta?.isValidGlb == true && meta.unsupportedExtensionsRequired.isEmpty() ->
+                                    MaterialTheme.colorScheme.onSurface
+                                else -> ForgeCrimson
+                            }
                             Text(
                                 text = summaryText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (glb.isImported && meta?.isValidGlb == true && meta.unsupportedExtensionsRequired.isEmpty()) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    ForgeCrimson
-                                }
+                                color = textColor
                             )
                         }
                     }
