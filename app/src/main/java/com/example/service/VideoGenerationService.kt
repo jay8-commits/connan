@@ -1572,6 +1572,29 @@ class VideoGenerationService : Service() {
                     ((stitchedAudio.sceneEndMs[i] - stitchedAudio.sceneStartMs[i]) / 1000.0)
                         .coerceAtLeast(0.1)
                 }
+                val imageRequests = com.example.tts.ImageAssetRepository.extractSceneImageRequests(
+                    htmlDocument = directCustomHtmlDoc,
+                    scenes = timelineScenes.map { it.scene }
+                )
+                val sceneImagesDataUrls = if (imageRequests.isNotEmpty()) {
+                    publish(
+                        PipelineStep.PUPPET_RENDER,
+                        0.03f,
+                        0.64f,
+                        "Resolving ${imageRequests.size} documentary image(s)..."
+                    )
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.example.tts.ImageAssetRepository(applicationContext)
+                                .prefetchSceneImagesAsBase64(
+                                    requests = imageRequests,
+                                    pexelsApiKey = settings.effectivePexelsApiKey
+                                )
+                        }.getOrDefault(emptyMap())
+                    }
+                } else {
+                    emptyMap()
+                }
                 val renderer = WebViewFrameRenderer.create(
                     context = applicationContext,
                     htmlDocument = htmlDoc,
@@ -1580,7 +1603,8 @@ class VideoGenerationService : Service() {
                     sceneDurationsSec = sceneDurationsSec,
                     aspectRatioKey = aspectRatio.ratioKey,
                     episodeJson = episodeJson,
-                    safe3dTier = active3dTier
+                    safe3dTier = active3dTier,
+                    sceneImagesDataUrls = sceneImagesDataUrls
                 )
                 webViewFrameRenderer = renderer
 

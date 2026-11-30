@@ -30,7 +30,8 @@ data class PreviewTimelinePlan(
     val isCustomHtml: Boolean,
     val htmlDocument: String,
     val episodeJson: String,
-    val aspectRatioKey: String
+    val aspectRatioKey: String,
+    val parsedScenes: List<SceneScript> = emptyList()
 ) {
     fun findSceneAtTime(timeSec: Double): PreviewSceneSpan? {
         if (scenes.isEmpty()) return null
@@ -186,7 +187,8 @@ object PreviewTimelineHelper {
             isCustomHtml = parsed.customHtmlDocument != null,
             htmlDocument = htmlDoc,
             episodeJson = episodeJson,
-            aspectRatioKey = aspectRatio.ratioKey
+            aspectRatioKey = aspectRatio.ratioKey,
+            parsedScenes = parsed.scenes
         )
     }
 }

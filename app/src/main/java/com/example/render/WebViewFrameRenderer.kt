@@ -178,6 +178,17 @@ class WebViewFrameRenderer private constructor(
             return """<script>(function(){if(window.__tfWebGlPatched)return;window.__tfWebGlPatched=true;var __tfForceSafe=$forceSafe;window.__tfGl=null;window.__tfGlLost=false;window.__tfStats={drawCalls:0,triangles:0};window.__tfResetStats=function(){window.__tfStats={drawCalls:0,triangles:0};};function __tfTriCount(mode,cnt){if(!cnt||cnt<=0)return 0;if(mode===4)return Math.floor(cnt/3);if(mode===5||mode===6)return Math.max(0,cnt-2);return 0;}function __tfWrapProto(proto){if(!proto||proto.__tfDrawWrapped)return;proto.__tfDrawWrapped=true;if(typeof proto.drawArrays==='function'){var oa=proto.drawArrays;proto.drawArrays=function(m,f,c){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c);return oa.apply(this,arguments);};}if(typeof proto.drawElements==='function'){var oe=proto.drawElements;proto.drawElements=function(m,c,t,o){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c);return oe.apply(this,arguments);};}if(typeof proto.drawArraysInstanced==='function'){var oai=proto.drawArraysInstanced;proto.drawArraysInstanced=function(m,f,c,p){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c)*(p||1);return oai.apply(this,arguments);};}if(typeof proto.drawElementsInstanced==='function'){var oei=proto.drawElementsInstanced;proto.drawElementsInstanced=function(m,c,t,o,p){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m,c)*(p||1);return oei.apply(this,arguments);};}}__tfWrapProto(typeof WebGLRenderingContext!=='undefined'?WebGLRenderingContext.prototype:null);__tfWrapProto(typeof WebGL2RenderingContext!=='undefined'?WebGL2RenderingContext.prototype:null);window.__tfGpuInfo=function(){var g=window.__tfGl;if(!g)return{hasContext:false,renderer:'',vendor:'',version:'',maxTextureSize:0,drawingBufferWidth:0,drawingBufferHeight:0,contextLost:Boolean(window.__tfGlLost)};var dbg=null;try{dbg=g.getExtension('WEBGL_debug_renderer_info');}catch(_e){}var ren='';var ven='';var ver='';var maxTex=0;try{ren=(dbg?g.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)||g.getParameter(g.RENDERER)||'';}catch(_e){}try{ven=(dbg?g.getParameter(dbg.UNMASKED_VENDOR_WEBGL):null)||g.getParameter(g.VENDOR)||'';}catch(_e){}try{ver=g.getParameter(g.VERSION)||'';}catch(_e){}try{maxTex=Number(g.getParameter(g.MAX_TEXTURE_SIZE))||0;}catch(_e){}return{hasContext:true,renderer:String(ren||''),vendor:String(ven||''),version:String(ver||''),maxTextureSize:maxTex,drawingBufferWidth:Number(g.drawingBufferWidth)||0,drawingBufferHeight:Number(g.drawingBufferHeight)||0,contextLost:Boolean(window.__tfGlLost)};};var orig=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(__tfForceSafe&&(t==='webgl2'||t==='experimental-webgl2')){return null;}if(t==='webgl'||t==='webgl2'||t==='experimental-webgl'||t==='experimental-webgl2'){var m={};if(a&&typeof a==='object'){for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k))m[k]=a[k];}}m.preserveDrawingBuffer=true;if(__tfForceSafe){m.antialias=false;m.powerPreference='default';m.failIfMajorPerformanceCaveat=false;}var gl=orig.call(this,t,m);if(gl){window.__tfGl=gl;window.__tfGlLost=false;if(!this.__tfLossHooked){this.__tfLossHooked=true;this.addEventListener('webglcontextlost',function(ev){if(ev&&typeof ev.preventDefault==='function')ev.preventDefault();window.__tfGlLost=true;},false);this.addEventListener('webglcontextrestored',function(){window.__tfGlLost=false;},false);}if(!gl.__tfExtWrapped&&typeof gl.getExtension==='function'){gl.__tfExtWrapped=true;var og=gl.getExtension;gl.getExtension=function(name){var ext=og.call(this,name);if(ext&&name==='ANGLE_instanced_arrays'&&!ext.__tfInstWrapped){ext.__tfInstWrapped=true;if(typeof ext.drawArraysInstancedANGLE==='function'){var oa2=ext.drawArraysInstancedANGLE;ext.drawArraysInstancedANGLE=function(m2,f2,c2,p2){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m2,c2)*(p2||1);return oa2.apply(this,arguments);};}if(typeof ext.drawElementsInstancedANGLE==='function'){var oe2=ext.drawElementsInstancedANGLE;ext.drawElementsInstancedANGLE=function(m2,c2,t2,o2,p2){window.__tfStats.drawCalls++;window.__tfStats.triangles+=__tfTriCount(m2,c2)*(p2||1);return oe2.apply(this,arguments);};}}return ext;};}}return gl;}return orig.call(this,t,a);};})();</script>"""
         }
 
+        fun buildTfImagesBootstrapScript(sceneImagesDataUrls: Map<Int, String> = emptyMap()): String {
+            val mapObj = JSONObject()
+            sceneImagesDataUrls.forEach { (sceneId, dataUrl) ->
+                if (dataUrl.isNotBlank()) {
+                    mapObj.put(sceneId.toString(), dataUrl)
+                }
+            }
+            val mapJson = mapObj.toString().replace("</", "<\\/")
+            return """<script id="tf-images-bootstrap">(function(){window.TF_IMAGES=Object.assign({},window.TF_IMAGES||{},$mapJson);window.TF_IMAGE_ELEMENTS=window.TF_IMAGE_ELEMENTS||{};var __keys=Object.keys(window.TF_IMAGES);window.__tfImagesDecoded=__keys.length===0;var __decodePromises=__keys.map(function(k){return new Promise(function(resolve){var url=window.TF_IMAGES[k];if(!url){resolve();return;}var img=new Image();img.onload=function(){window.TF_IMAGE_ELEMENTS[k]=img;resolve();};img.onerror=function(){resolve();};img.src=url;if(typeof img.decode==='function'){img.decode().then(function(){window.TF_IMAGE_ELEMENTS[k]=img;resolve();},function(){resolve();});}});});window.__tfImagesReadyPromise=Promise.all(__decodePromises).then(function(){window.__tfImagesDecoded=true;});window.drawTfHeroImage=window.drawTfHeroImage||function(ctx,sceneId,x,y,w,h,mode){try{var els=window.TF_IMAGE_ELEMENTS;var el=els&&(els[String(sceneId)]||els[sceneId]);if(!ctx||!el||!el.naturalWidth||!el.naturalHeight||w<=0||h<=0)return false;var iw=el.naturalWidth,ih=el.naturalHeight;var targetRatio=w/h,srcRatio=iw/ih;var sx=0,sy=0,sw=iw,sh=ih;if(srcRatio>targetRatio){sw=ih*targetRatio;sx=(iw-sw)*0.5;}else{sh=iw/targetRatio;sy=(ih-sh)*0.5;}var m=String(mode||'').toLowerCase();ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();if(m==='noir'){ctx.filter='grayscale(100%) contrast(128%) brightness(86%)';ctx.drawImage(el,sx,sy,sw,sh,x,y,w,h);ctx.filter='none';var g1=ctx.createRadialGradient(x+w*0.5,y+h*0.46,Math.min(w,h)*0.18,x+w*0.5,y+h*0.5,Math.max(w,h)*0.72);g1.addColorStop(0,'rgba(0,0,0,0.0)');g1.addColorStop(1,'rgba(0,0,0,0.52)');ctx.fillStyle=g1;ctx.fillRect(x,y,w,h);}else if(m==='dossier'){ctx.filter='sepia(78%) contrast(112%) brightness(92%)';ctx.drawImage(el,sx,sy,sw,sh,x,y,w,h);ctx.filter='none';ctx.fillStyle='rgba(168,122,64,0.14)';ctx.fillRect(x,y,w,h);var g2=ctx.createRadialGradient(x+w*0.5,y+h*0.5,Math.min(w,h)*0.2,x+w*0.5,y+h*0.5,Math.max(w,h)*0.74);g2.addColorStop(0,'rgba(18,12,6,0.0)');g2.addColorStop(1,'rgba(18,12,6,0.38)');ctx.fillStyle=g2;ctx.fillRect(x,y,w,h);}else{ctx.drawImage(el,sx,sy,sw,sh,x,y,w,h);}ctx.restore();return true;}catch(_e){try{ctx.restore();}catch(__e){}return false;}};})();</script>"""
+        }
+
         fun buildSetSceneTimingsScript(durationsSec: List<Double>): String {
             val formatted = durationsSec.joinToString(",") { sec ->
                 String.format(java.util.Locale.US, "%.4f", sec.coerceAtLeast(0.05))
@@ -234,7 +245,8 @@ class WebViewFrameRenderer private constructor(
          */
         fun prepareHtmlForWebView(
             htmlDocument: String,
-            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
+            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD,
+            sceneImagesDataUrls: Map<Int, String> = emptyMap()
         ): String {
             val trimmed = htmlDocument.trim()
             if (trimmed.isEmpty()) return htmlDocument
@@ -254,6 +266,13 @@ class WebViewFrameRenderer private constructor(
             val usesWebGl = Safe3dSupport.isWebGlHtml(htmlDocument)
             val hasWebGlShim = htmlDocument.contains("__tfWebGlPatched")
 
+            val referencesTfImages = sceneImagesDataUrls.isNotEmpty() ||
+                htmlDocument.contains("drawTfHeroImage") ||
+                htmlDocument.contains("TF_IMAGES") ||
+                htmlDocument.contains("TF_IMAGE_ELEMENTS") ||
+                htmlDocument.contains("imageQuery")
+            val hasTfImagesBootstrap = htmlDocument.contains("tf-images-bootstrap")
+
             val threeTagMatchForExistingScript = if (hasThreeScript && (needsGltfInjection || needsFontInjection)) {
                 THREE_SCRIPT_TAG_REGEX.find(htmlDocument)
             } else {
@@ -261,6 +280,10 @@ class WebViewFrameRenderer private constructor(
             }
 
             val headInjections = buildString {
+                if (referencesTfImages && !hasTfImagesBootstrap) {
+                    append(buildTfImagesBootstrapScript(sceneImagesDataUrls))
+                    append('\n')
+                }
                 if (usesWebGl && !hasWebGlShim) {
                     append(buildWebGlShim(safe3dTier))
                     append('\n')
@@ -346,7 +369,8 @@ class WebViewFrameRenderer private constructor(
             sceneDurationsSec: List<Double> = emptyList(),
             aspectRatioKey: String = "",
             episodeJson: String = "",
-            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
+            safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD,
+            sceneImagesDataUrls: Map<Int, String> = emptyMap()
         ): WebViewFrameRenderer = withContext(Dispatchers.Main.immediate) {
             ensureSlowWholeDocumentDrawEnabled()
 
@@ -359,6 +383,7 @@ class WebViewFrameRenderer private constructor(
                 this.initEpisodeJson = episodeJson
                 this.safe3dTier = safe3dTier
                 this.isWebGlDoc = isWebGl
+                this.initSceneImagesDataUrls = sceneImagesDataUrls
             }
             renderer.initializeOnMain(
                 context = context,
@@ -366,7 +391,8 @@ class WebViewFrameRenderer private constructor(
                 sceneDurationsSec = sceneDurationsSec,
                 aspectRatioKey = aspectRatioKey,
                 episodeJson = episodeJson,
-                safe3dTier = safe3dTier
+                safe3dTier = safe3dTier,
+                sceneImagesDataUrls = sceneImagesDataUrls
             )
             renderer
         }
@@ -377,6 +403,7 @@ class WebViewFrameRenderer private constructor(
     private var initSceneDurationsSec: List<Double> = emptyList()
     private var initAspectRatioKey: String = ""
     private var initEpisodeJson: String = ""
+    private var initSceneImagesDataUrls: Map<Int, String> = emptyMap()
     var safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
         private set
     var isWebGlDoc: Boolean = false
@@ -429,10 +456,11 @@ class WebViewFrameRenderer private constructor(
         sceneDurationsSec: List<Double> = emptyList(),
         aspectRatioKey: String = "",
         episodeJson: String = "",
-        safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD
+        safe3dTier: Safe3dTier = Safe3dTier.TIER_0_STANDARD,
+        sceneImagesDataUrls: Map<Int, String> = emptyMap()
     ) {
         val pageFinished = CompletableDeferred<Unit>()
-        val preparedHtml = prepareHtmlForWebView(htmlDocument, safe3dTier)
+        val preparedHtml = prepareHtmlForWebView(htmlDocument, safe3dTier, sceneImagesDataUrls)
 
         // Create hardware-accelerated offscreen VirtualDisplay + Presentation surface
         val displayContext: Context = tryCreateHardwarePresentationContext(context) ?: context
@@ -567,6 +595,9 @@ class WebViewFrameRenderer private constructor(
                 recentErrors = getRecentJsErrors(),
                 message = "Nag-crash ang WebView habang hinihintay ang storyboard."
             )
+        }
+        if (sceneImagesDataUrls.isNotEmpty()) {
+            awaitDecodedImagesIfPresent(wv)
         }
         if (episodeJson.isNotBlank()) {
             evaluateLoadEpisodeJsonOnWebView(wv, episodeJson)
@@ -735,6 +766,22 @@ class WebViewFrameRenderer private constructor(
                 DiagnosticLogBuffer.record("TF_ASSET", "$MODEL_LOAD_TIMEOUT_MESSAGE$detail", isError = true)
             }
         )
+    }
+
+    private suspend fun awaitDecodedImagesIfPresent(wv: WebView) {
+        val maxPolls = 200 // up to 6s max, never throws model-load timeout
+        for (poll in 0..maxPolls) {
+            if (rendererCrashed || webView !== wv) return
+            val decoded = evalBooleanExpr(wv, "window.__tfImagesDecoded === true")
+            if (decoded) {
+                DiagnosticLogBuffer.record("TF_IMG", "Pre-decoded hero/B-roll images in WebView")
+                return
+            }
+            if (poll < maxPolls) {
+                kotlinx.coroutines.delay(30L)
+            }
+        }
+        DiagnosticLogBuffer.record("TF_IMG", "Timed out waiting for img.decode(); proceeding with render")
     }
 
     private suspend fun awaitNextAnimationFrame(wv: WebView) {
@@ -925,7 +972,8 @@ class WebViewFrameRenderer private constructor(
             sceneDurationsSec = initSceneDurationsSec,
             aspectRatioKey = initAspectRatioKey,
             episodeJson = initEpisodeJson,
-            safe3dTier = safe3dTier
+            safe3dTier = safe3dTier,
+            sceneImagesDataUrls = initSceneImagesDataUrls
         )
         return webView ?: throw WebViewWebGlFailureException(
             timeSec = timeSec,

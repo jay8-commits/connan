@@ -580,7 +580,9 @@ data class SceneScript(
     val actors: List<StudioActorSpec> = emptyList(),
     val fxKey: String = "",
     val episodeTitle: String = "",
-    val storyNiche: StoryNiche? = null
+    val storyNiche: StoryNiche? = null,
+    val imageQuery: String = "",
+    val imageSource: String = "auto"
 ) {
     val effectiveVisualDescription: String
         get() = visualDescription.ifBlank { backgroundPrompt }
@@ -972,7 +974,8 @@ data class StudioSettings(
     val darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
     val voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
     val burnCaptionsEnabled: Boolean = false,
-    val exportSrtFileEnabled: Boolean = true
+    val exportSrtFileEnabled: Boolean = true,
+    val pexelsApiKey: String = ""
 ) {
     val effectiveTtsBaseUrl: String
         get() = ttsBaseUrl.ifBlank { "https://api.elevenlabs.io" }.replace("\r", "").replace("\n", "").trim()
@@ -1000,6 +1003,9 @@ data class StudioSettings(
 
     val effectiveFreesoundApiKey: String
         get() = freesoundApiKey.replace("\r", "").replace("\n", "").trim()
+
+    val effectivePexelsApiKey: String
+        get() = pexelsApiKey.replace("\r", "").replace("\n", "").trim()
 
     val effectiveVoicePitchSemitones: Float
         get() = voicePitchSemitones.coerceIn(

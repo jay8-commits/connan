@@ -70,6 +70,8 @@ import com.example.tts.EdgeTtsClient
 import com.example.tts.EdgeTtsConstants
 import com.example.tts.ElevenLabsClient
 import com.example.tts.ElevenLabsTtsProvider
+import com.example.tts.ImageAssetRepository
+import com.example.tts.ImageCacheStats
 import com.example.tts.PhoneTtsProvider
 import com.example.tts.SfxAssetRepository
 import com.example.tts.SfxCacheStats
@@ -110,6 +112,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val galleryRepo by lazy { VideoGalleryRepository(appContext) }
     private val glbRepo by lazy { GlbAssetRepository(appContext) }
     private val sfxRepo by lazy { SfxAssetRepository(appContext) }
+    private val imageRepo by lazy { ImageAssetRepository(appContext) }
     private val elevenLabsClient by lazy { ElevenLabsClient(appContext) }
 
     val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow
@@ -200,6 +203,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sfxCacheStats = MutableStateFlow(SfxCacheStats(0, 0L))
     val sfxCacheStats: StateFlow<SfxCacheStats> = _sfxCacheStats.asStateFlow()
 
+    private val _imageCacheStats = MutableStateFlow(ImageCacheStats(0, 0L))
+    val imageCacheStats: StateFlow<ImageCacheStats> = _imageCacheStats.asStateFlow()
+
     private var voiceTestJob: Job? = null
     @Volatile
     private var activeTestTrack: AudioTrack? = null
@@ -244,6 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshVideos()
         refreshGlbModels()
         refreshSfxCacheStats()
+        refreshImageCacheStats()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
@@ -1579,6 +1586,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("Cleared $cleared cached SFX file(s)")
             } else {
                 showMessage("SFX cache is already empty")
+            }
+        }
+    }
+
+    fun setPexelsApiKey(apiKey: String) {
+        viewModelScope.launch {
+            settingsStore.setPexelsApiKey(apiKey)
+        }
+    }
+
+    fun refreshImageCacheStats() {
+        viewModelScope.launch {
+            _imageCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { imageRepo.getCacheStats() }.getOrElse { ImageCacheStats(0, 0L) }
+            }
+        }
+    }
+
+    fun clearImageCache() {
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) {
+                runCatching { imageRepo.clearCache() }.getOrDefault(0)
+            }
+            _imageCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { imageRepo.getCacheStats() }.getOrElse { ImageCacheStats(0, 0L) }
+            }
+            if (cleared > 0) {
+                showMessage("Cleared $cleared cached image(s)")
+            } else {
+                showMessage("Image cache is already empty")
             }
         }
     }

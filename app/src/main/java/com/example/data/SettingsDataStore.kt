@@ -69,6 +69,7 @@ class SettingsDataStore(private val context: Context) {
         val VOICE_PITCH_SEMITONES = floatPreferencesKey("voice_pitch_semitones")
         val BURN_CAPTIONS_ENABLED = booleanPreferencesKey("burn_captions_enabled")
         val EXPORT_SRT_FILE_ENABLED = booleanPreferencesKey("export_srt_file_enabled")
+        val PEXELS_API_KEY = stringPreferencesKey("pexels_api_key")
     }
 
     private fun cleanCredential(raw: String?): String =
@@ -117,7 +118,8 @@ class SettingsDataStore(private val context: Context) {
                         AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
                     ),
                     burnCaptionsEnabled = prefs[Keys.BURN_CAPTIONS_ENABLED] ?: false,
-                    exportSrtFileEnabled = prefs[Keys.EXPORT_SRT_FILE_ENABLED] ?: true
+                    exportSrtFileEnabled = prefs[Keys.EXPORT_SRT_FILE_ENABLED] ?: true,
+                    pexelsApiKey = cleanCredential(prefs[Keys.PEXELS_API_KEY])
                 )
             }.getOrElse { StudioSettings() }
         }
@@ -374,6 +376,17 @@ class SettingsDataStore(private val context: Context) {
                 prefs.remove(Keys.FREESOUND_API_KEY)
             } else {
                 prefs[Keys.FREESOUND_API_KEY] = clean
+            }
+        }
+    }
+
+    suspend fun setPexelsApiKey(apiKey: String) {
+        val clean = cleanCredential(apiKey)
+        context.settingsDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.PEXELS_API_KEY)
+            } else {
+                prefs[Keys.PEXELS_API_KEY] = clean
             }
         }
     }

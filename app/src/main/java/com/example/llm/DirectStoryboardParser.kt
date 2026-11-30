@@ -669,6 +669,14 @@ $normalizedSvg
                 }
                 val actorsList = JsonSanitizer.parseActorsArray(obj.optJSONArray("actors"))
                 val fxKey = obj.optString("fx", "").trim()
+                val imageQuery = obj.optString("imageQuery", "")
+                    .ifBlank { obj.optString("image_query", "") }
+                    .trim()
+                val imageSource = obj.optString("imageSource", "")
+                    .ifBlank { obj.optString("image_source", "") }
+                    .trim()
+                    .lowercase()
+                    .let { if (it == "wikimedia" || it == "pexels" || it == "auto") it else "auto" }
 
                 parsedScenes.add(
                     SceneScript(
@@ -697,7 +705,9 @@ $normalizedSvg
                         actors = actorsList,
                         fxKey = fxKey,
                         episodeTitle = rootTitle,
-                        storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO
+                        storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
+                        imageQuery = imageQuery,
+                        imageSource = imageSource
                     )
                 )
             }

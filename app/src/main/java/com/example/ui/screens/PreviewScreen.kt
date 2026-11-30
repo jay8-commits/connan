@@ -95,6 +95,7 @@ import com.example.render.PreviewTimelineHelper
 import com.example.render.Safe3dSupport
 import com.example.render.WebViewFrameRenderer
 import com.example.service.DiagnosticLogBuffer
+import com.example.tts.ImageAssetRepository
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCyan
@@ -106,9 +107,11 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -165,6 +168,42 @@ fun PreviewScreen(
     var jsErrorBanner by remember { mutableStateOf<String?>(null) }
     var loadedDocKey by remember { mutableStateOf<String?>(null) }
     var lastAppliedTimingsKey by remember { mutableStateOf<String?>(null) }
+
+    val previewImageRequests = remember(previewPlan?.htmlDocument, previewPlan?.parsedScenes) {
+        val plan = previewPlan ?: return@remember emptyList()
+        ImageAssetRepository.extractSceneImageRequests(
+            htmlDocument = plan.htmlDocument,
+            scenes = plan.parsedScenes
+        )
+    }
+    val imageRequestKey = remember(previewImageRequests, settings.effectivePexelsApiKey) {
+        if (previewImageRequests.isEmpty()) {
+            ""
+        } else {
+            previewImageRequests.joinToString("|") { "${it.sceneId}:${it.imageSource}:${it.imageQuery}" } +
+                "|${settings.effectivePexelsApiKey.hashCode()}"
+        }
+    }
+    var resolvedSceneImages by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var resolvedImagesKey by remember { mutableStateOf("") }
+
+    LaunchedEffect(imageRequestKey) {
+        if (previewImageRequests.isEmpty()) {
+            resolvedSceneImages = emptyMap()
+            resolvedImagesKey = ""
+        } else {
+            resolvedSceneImages = withContext(Dispatchers.IO) {
+                runCatching {
+                    ImageAssetRepository(context.applicationContext)
+                        .prefetchSceneImagesAsBase64(
+                            requests = previewImageRequests,
+                            pexelsApiKey = settings.effectivePexelsApiKey
+                        )
+                }.getOrDefault(emptyMap())
+            }
+            resolvedImagesKey = imageRequestKey
+        }
+    }
 
     fun evaluateHookScript(wv: WebView, statement: String) {
         if (rendererCrashed || webViewRef !== wv) return
@@ -508,8 +547,12 @@ fun PreviewScreen(
                                     },
                                     update = { wv ->
                                         if (rendererCrashed) return@AndroidView
+                                        if (imageRequestKey.isNotEmpty() && resolvedImagesKey != imageRequestKey) {
+                                            return@AndroidView
+                                        }
                                         webViewRef = wv
-                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}"
+                                        val activeImages = if (imageRequestKey.isNotEmpty()) resolvedSceneImages else emptyMap()
+                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}_${resolvedImagesKey.hashCode()}"
                                         if (loadedDocKey != newDocKey) {
                                             loadedDocKey = newDocKey
                                             pageLoaded = false
@@ -518,7 +561,8 @@ fun PreviewScreen(
                                             lastAppliedTimingsKey = null
                                             val prepared = WebViewFrameRenderer.prepareHtmlForWebView(
                                                 htmlDocument = previewPlan.htmlDocument,
-                                                safe3dTier = resolved3dTier
+                                                safe3dTier = resolved3dTier,
+                                                sceneImagesDataUrls = activeImages
                                             )
                                             wv.loadDataWithBaseURL(
                                                 WebViewFrameRenderer.ASSET_BASE_URL,

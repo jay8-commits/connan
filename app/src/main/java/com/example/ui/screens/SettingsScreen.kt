@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -81,6 +82,7 @@ import com.example.tts.ElevenLabsClient
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCrimson
+import com.example.ui.theme.ForgeCyan
 import com.example.ui.theme.ForgeMint
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioOutlineSpecular
@@ -121,6 +123,7 @@ fun SettingsScreen(
     val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val sfxCacheStats by viewModel.sfxCacheStats.collectAsStateWithLifecycle()
+    val imageCacheStats by viewModel.imageCacheStats.collectAsStateWithLifecycle()
     var show3dDoctorDialog by remember { mutableStateOf(false) }
 
     fun cleanInput(raw: String): String =
@@ -130,6 +133,8 @@ fun SettingsScreen(
     var showNewElevenKey by remember { mutableStateOf(false) }
     var freesoundApiKeyInput by remember { mutableStateOf(settings.effectiveFreesoundApiKey) }
     var showFreesoundKey by remember { mutableStateOf(false) }
+    var pexelsApiKeyInput by remember { mutableStateOf(settings.effectivePexelsApiKey) }
+    var showPexelsKey by remember { mutableStateOf(false) }
     var ttsBaseUrl by remember { mutableStateOf(settings.effectiveTtsBaseUrl) }
     var ttsModelId by remember { mutableStateOf(settings.effectiveTtsModelId) }
     var ttsModelDropdownExpanded by remember { mutableStateOf(false) }
@@ -143,10 +148,12 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshSfxCacheStats()
+        viewModel.refreshImageCacheStats()
     }
 
     LaunchedEffect(settings) {
         freesoundApiKeyInput = settings.effectiveFreesoundApiKey
+        pexelsApiKeyInput = settings.effectivePexelsApiKey
         ttsBaseUrl = settings.effectiveTtsBaseUrl
         ttsModelId = settings.effectiveTtsModelId
         voiceIdInput = settings.effectiveVoiceId
@@ -974,6 +981,142 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("Clear Cached SFX", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5C. DOCUMENTARY & B-ROLL IMAGES (WIKIMEDIA COMMONS + PEXELS API + LOCAL CACHE)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, StudioOutline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ForgeCyan.copy(alpha = 0.14f))
+                                    .border(1.dp, ForgeCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = ForgeCyan,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = "Documentary & B-Roll Images",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            color = ForgeCyan.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Cached Images: ${imageCacheStats.fileCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ForgeCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = pexelsApiKeyInput,
+                        onValueChange = { raw ->
+                            val clean = cleanInput(raw)
+                            pexelsApiKeyInput = clean
+                            viewModel.setPexelsApiKey(clean)
+                        },
+                        label = { Text("Pexels API Key (Optional B-Roll Images)") },
+                        placeholder = { Text("Optional free API key from pexels.com/api") },
+                        singleLine = true,
+                        visualTransformation = if (showPexelsKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showPexelsKey = !showPexelsKey },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showPexelsKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPexelsKey) "Hide Pexels key" else "Show Pexels key"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pexels_api_key_input"),
+                        colors = studioTextFieldColors()
+                    )
+
+                    Text(
+                        text = "Wikimedia Commons photos require no key. Add an optional free Pexels key from pexels.com/api for fallback/explicit B-roll photos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StudioOutline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cached Images (tf_img/)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val cachedImgKb = imageCacheStats.totalBytes / 1024L
+                                Text(
+                                    text = "${imageCacheStats.fileCount} file(s) • $cachedImgKb KB cached",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("image_cache_stats_text")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.clearImageCache() },
+                                enabled = imageCacheStats.fileCount > 0,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_cached_images_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Clear Cached Images",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear Cached Images", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }

@@ -670,6 +670,15 @@ object JsonSanitizer {
             }
         } else characterPose
 
+        val imageQuery = obj.optString("imageQuery", "")
+            .ifBlank { obj.optString("image_query", "") }
+            .trim()
+        val imageSource = obj.optString("imageSource", "")
+            .ifBlank { obj.optString("image_source", "") }
+            .trim()
+            .lowercase()
+            .let { if (it == "wikimedia" || it == "pexels" || it == "auto") it else "auto" }
+
         return SceneScript(
             sceneId = sceneId,
             tagalogNarration = narration,
@@ -724,7 +733,9 @@ object JsonSanitizer {
             actors = actorsList,
             fxKey = fxKey,
             episodeTitle = episodeTitle,
-            storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO
+            storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
+            imageQuery = imageQuery,
+            imageSource = imageSource
         )
     }
 
