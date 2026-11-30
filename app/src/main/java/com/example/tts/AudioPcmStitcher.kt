@@ -494,8 +494,12 @@ object AudioPcmStitcher {
 
         var cumulativeOffsetMs = 0.0
         for (i in decodedPcmPerScene.indices) {
-            val pcm = AudioDeClickProcessor.removeDcAndApplyCosineFadesPcm16Mono(
+            val trimmedPcm = AudioDeClickProcessor.trimTtsReleaseThumpAndFadePcm16Mono(
                 pcm16Bytes = decodedPcmPerScene[i],
+                sampleRate = TARGET_SAMPLE_RATE
+            )
+            val pcm = AudioDeClickProcessor.removeDcAndApplyCosineFadesPcm16Mono(
+                pcm16Bytes = trimmedPcm,
                 sampleRate = TARGET_SAMPLE_RATE,
                 fadeInMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS,
                 fadeOutMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS

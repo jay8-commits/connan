@@ -151,16 +151,23 @@ internal object Audio48kStereoMaster {
         for (i in decodedPcmPerScene.indices) {
             val rawPcmBytes = decodedPcmPerScene[i]
             val mono48k = pcm44100MonoBytesToFloat48k(rawPcmBytes)
+            AudioDeClickProcessor.trimTtsReleaseThumpAndFadeInPlace(
+                samples = mono48k,
+                sampleRate = sampleRate
+            )
             val pitchShifted48k = SonicPitchShifter.shiftPitchMono(
                 samples = mono48k,
                 sampleRate = sampleRate,
                 semitones = clampedPitch
             )
-            AudioDeClickProcessor.removeDcAndApplyCosineFadesInPlace(
-                samples = pitchShifted48k,
+            val declickSamples = AudioDeClickProcessor.fadeSamplesForMs(
                 sampleRate = sampleRate,
-                fadeInMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS,
-                fadeOutMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS
+                durationMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS
+            )
+            AudioDeClickProcessor.applyCosineFadesInPlace(
+                samples = pitchShifted48k,
+                fadeInSamples = declickSamples,
+                fadeOutSamples = declickSamples
             )
             val speechDurMs = (pitchShifted48k.size.toDouble() / sampleRate.toDouble()) * 1000.0
 

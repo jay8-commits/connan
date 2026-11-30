@@ -109,10 +109,14 @@ class PhoneTtsProvider(
                         rawBytes[1] == 'I'.code.toByte() &&
                         rawBytes[2] == 'F'.code.toByte() &&
                         rawBytes[3] == 'F'.code.toByte()
-                    val chunkPcm = audioDecoder(rawBytes, hasRiff, request.tempDir)
-                    if (chunkPcm.isEmpty()) {
+                    val rawChunkPcm = audioDecoder(rawBytes, hasRiff, request.tempDir)
+                    if (rawChunkPcm.isEmpty()) {
                         throw IOException("Phone Text-to-Speech produced unreadable audio.")
                     }
+                    val chunkPcm = AudioDeClickProcessor.trimTtsReleaseThumpAndFadePcm16Mono(
+                        pcm16Bytes = rawChunkPcm,
+                        sampleRate = AudioPcmStitcher.TARGET_SAMPLE_RATE
+                    )
                     combinedPcm.write(chunkPcm)
                 } finally {
                     utteranceResults.remove(utteranceId)

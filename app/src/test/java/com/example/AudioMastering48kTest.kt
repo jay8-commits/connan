@@ -465,4 +465,101 @@ class AudioMastering48kTest {
         val btbJump = abs(btbShorts[btbBoundaryFrame * 2] - btbShorts[(btbBoundaryFrame - 1) * 2]) / 32768f
         assertTrue("Back-to-back scene transition must have no step click (< 5e-3), got $btbJump", btbJump < 5e-3f)
     }
+
+    @Test
+    fun `tts release thump is trimmed and 45ms speech-end fade gates trailing spike before WSOLA pitch shift`() {
+        val sr = 48000
+        assertEquals(3120, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.TTS_RELEASE_TRIM_MS))
+        assertEquals(1920, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.TTS_NATURAL_DECAY_HOLD_MS))
+        assertEquals(2160, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.TTS_END_FADE_OUT_MS))
+
+        // 1.0s buffer at 48 kHz:
+        // - Active speech (0.0s .. 0.50s)
+        // - Low-level natural decay (< 0.008) from 0.50s .. 0.55s
+        // - Silent tail with a loud simulated TTS hardware/engine release spike (0.95) in final 65 ms
+        val totalSamples = sr
+        val speechEndIdx = (0.50 * sr).roundToInt() // 24000
+        val rawTts = FloatArray(totalSamples) { i ->
+            when {
+                i < speechEndIdx -> (0.45 * sin(2.0 * PI * 220.0 * i / sr.toDouble())).toFloat()
+                i < speechEndIdx + (0.03 * sr).roundToInt() -> 0.004f // below 0.008 threshold
+                i in (totalSamples - 2500)..(totalSamples - 400) ->
+                    (0.92 * sin(2.0 * PI * 45.0 * i / sr.toDouble())).toFloat() // engine release thump
+                else -> 0.0f
+            }
+        }
+
+        val cleaned = AudioDeClickProcessor.trimTtsReleaseThumpAndFade(rawTts, sampleRate = sr)
+        assertEquals(totalSamples, cleaned.size)
+
+        // Active speech before fade remains intact
+        var maxSpeech = 0f
+        for (i in 0 until speechEndIdx) {
+            val a = abs(cleaned[i])
+            if (a > maxSpeech) maxSpeech = a
+        }
+        assertTrue("Active speech must stay audible (max=$maxSpeech)", maxSpeech > 0.40f)
+
+        // Last active sample (~speechEndIdx - 1) + 1920 decay + 2160 fade => zeroed by ~28080
+        val tailStart = speechEndIdx + 1920 + 2160 + 32
+        var maxTailAfterFade = 0f
+        for (i in tailStart until totalSamples) {
+            val a = abs(cleaned[i])
+            if (a > maxTailAfterFade) maxTailAfterFade = a
+        }
+        assertTrue(
+            "Trailing samples and 65ms release spike must be strictly gated to zero (< 1e-5), got $maxTailAfterFade",
+            maxTailAfterFade < 1e-5f
+        )
+
+        // Short buffer (<= 300 ms) must not lose trailing 65 ms blindly, while still fading cleanly
+        val shortLen = (0.25 * sr).roundToInt() // 250 ms
+        val shortTts = FloatArray(shortLen) { i ->
+            (0.40 * sin(2.0 * PI * 300.0 * i / sr.toDouble())).toFloat()
+        }
+        val cleanedShort = AudioDeClickProcessor.trimTtsReleaseThumpAndFade(shortTts, sampleRate = sr)
+        assertTrue("Short buffer interior should stay intact", abs(cleanedShort[shortLen / 4]) > 0.25f)
+        assertTrue("Short buffer end must fade to zero (< 1e-5)", abs(cleanedShort.last()) < 1e-5f)
+
+        // End-to-end 44.1 kHz scene PCM with trailing 50 Hz release spike -> -0.85 st WSOLA + EQ master
+        val sr44 = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        val sceneFrames44 = sr44 // 1.0 s
+        val speechEnd44 = (0.50 * sr44).roundToInt()
+        val spikeStart44 = sceneFrames44 - (0.055 * sr44).roundToInt()
+        val sceneBytesWithThump = ByteArray(sceneFrames44 * 2)
+        val sb = ByteBuffer.wrap(sceneBytesWithThump).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until sceneFrames44) {
+            val f = when {
+                i < speechEnd44 -> (0.45 * sin(2.0 * PI * 210.0 * i / sr44.toDouble())).toFloat()
+                i >= spikeStart44 -> (0.88 * sin(2.0 * PI * 50.0 * i / sr44.toDouble())).toFloat()
+                else -> 0.0f
+            }
+            val pcm16 = (f * 32767f).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            sb.put(i, pcm16.toShort())
+        }
+
+        val mastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(sceneBytesWithThump),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = listOf("Narration with engine thump."),
+            scenes = emptyList(),
+            voicePitchSemitones = -0.85f
+        )
+        val contentFrames = mastered.summary.contentFrames.toInt()
+        val outShorts = ShortArray(mastered.summary.totalFrames.toInt() * 2)
+        ByteBuffer.wrap(mastered.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(outShorts)
+
+        // Check final 150 ms of mastered speech content (where the 55 ms spike used to sit)
+        val checkStart = (contentFrames - (0.15 * sr).roundToInt()).coerceAtLeast(0)
+        var maxSpikeLeak = 0f
+        for (f in checkStart until contentFrames) {
+            val ampL = abs(outShorts[f * 2] / 32768f)
+            val ampR = abs(outShorts[f * 2 + 1] / 32768f)
+            maxSpikeLeak = maxOf(maxSpikeLeak, ampL, ampR)
+        }
+        assertTrue(
+            "Simulated TTS release thump must not survive into WSOLA/EQ mastered tail (< 1e-4), got $maxSpikeLeak",
+            maxSpikeLeak < 1e-4f
+        )
+    }
 }

@@ -233,6 +233,12 @@ object AudioDeClickProcessor {
     const val MASTER_FADE_IN_MS = 15.0
     const val MASTER_FADE_OUT_MS = 25.0
 
+    const val TTS_MIN_DURATION_FOR_TRIM_MS = 300.0
+    const val TTS_RELEASE_TRIM_MS = 65.0
+    const val TTS_SPEECH_ACTIVE_THRESHOLD = 0.008f
+    const val TTS_NATURAL_DECAY_HOLD_MS = 40.0
+    const val TTS_END_FADE_OUT_MS = 45.0
+
     fun fadeSamplesForMs(sampleRate: Int, durationMs: Double): Int {
         if (sampleRate <= 0 || durationMs <= 0.0) return 0
         return ((durationMs / 1000.0) * sampleRate.toDouble()).roundToInt().coerceAtLeast(0)
@@ -261,6 +267,115 @@ object AudioDeClickProcessor {
         for (i in samples.indices) {
             samples[i] = (samples[i].toDouble() - mean).toFloat()
         }
+    }
+
+    /**
+     * Trims the trailing 65 ms hardware/engine release click (when duration > 300 ms),
+     * detects the last active speech sample (|sample| > 0.008), keeps 40 ms of natural decay,
+     * applies a smooth 45 ms half-cosine fade-out down to 0.0f, and zeroes out all remaining
+     * trailing samples BEFORE WSOLA pitch shifting or Biquad EQ.
+     */
+    fun trimTtsReleaseThumpAndFadeInPlace(
+        samples: FloatArray,
+        sampleRate: Int = AudioPcmStitcher.MASTER_SAMPLE_RATE,
+        minDurationMs: Double = TTS_MIN_DURATION_FOR_TRIM_MS,
+        trimTrailingMs: Double = TTS_RELEASE_TRIM_MS,
+        activeThreshold: Float = TTS_SPEECH_ACTIVE_THRESHOLD,
+        keepDecayMs: Double = TTS_NATURAL_DECAY_HOLD_MS,
+        fadeOutMs: Double = TTS_END_FADE_OUT_MS
+    ): FloatArray {
+        val n = samples.size
+        if (n == 0) return samples
+
+        val minDurationFrames = fadeSamplesForMs(sampleRate, minDurationMs)
+        val trimFrames = fadeSamplesForMs(sampleRate, trimTrailingMs)
+        val keepDecayFrames = fadeSamplesForMs(sampleRate, keepDecayMs)
+        val fadeOutFrames = fadeSamplesForMs(sampleRate, fadeOutMs)
+
+        val searchLimit = if (n > minDurationFrames && trimFrames in 1 until n) {
+            n - trimFrames
+        } else {
+            n
+        }
+        for (i in searchLimit until n) {
+            samples[i] = 0.0f
+        }
+
+        if (searchLimit > 0) {
+            var sum = 0.0
+            for (i in 0 until searchLimit) {
+                sum += samples[i].toDouble()
+            }
+            val mean = sum / searchLimit.toDouble()
+            if (abs(mean) >= 1e-12) {
+                for (i in 0 until searchLimit) {
+                    samples[i] = (samples[i].toDouble() - mean).toFloat()
+                }
+            }
+        }
+
+        var lastActiveIdx = -1
+        for (i in (searchLimit - 1) downTo 0) {
+            if (abs(samples[i]) > activeThreshold) {
+                lastActiveIdx = i
+                break
+            }
+        }
+        if (lastActiveIdx < 0) {
+            samples.fill(0.0f)
+            return samples
+        }
+
+        val fadeEnd = (lastActiveIdx + 1 + keepDecayFrames + fadeOutFrames).coerceAtMost(searchLimit)
+        val effFadeFrames = minOf(fadeOutFrames, fadeEnd)
+        val fadeStart = fadeEnd - effFadeFrames
+        for (i in fadeStart until fadeEnd) {
+            val distFromEnd = fadeEnd - 1 - i
+            samples[i] *= cosineFadeOutGain(distFromEnd, effFadeFrames)
+        }
+        for (i in fadeEnd until n) {
+            samples[i] = 0.0f
+        }
+        return samples
+    }
+
+    fun trimTtsReleaseThumpAndFade(
+        samples: FloatArray,
+        sampleRate: Int = AudioPcmStitcher.MASTER_SAMPLE_RATE,
+        minDurationMs: Double = TTS_MIN_DURATION_FOR_TRIM_MS,
+        trimTrailingMs: Double = TTS_RELEASE_TRIM_MS,
+        activeThreshold: Float = TTS_SPEECH_ACTIVE_THRESHOLD,
+        keepDecayMs: Double = TTS_NATURAL_DECAY_HOLD_MS,
+        fadeOutMs: Double = TTS_END_FADE_OUT_MS
+    ): FloatArray = trimTtsReleaseThumpAndFadeInPlace(
+        samples = samples.copyOf(),
+        sampleRate = sampleRate,
+        minDurationMs = minDurationMs,
+        trimTrailingMs = trimTrailingMs,
+        activeThreshold = activeThreshold,
+        keepDecayMs = keepDecayMs,
+        fadeOutMs = fadeOutMs
+    )
+
+    fun trimTtsReleaseThumpAndFadePcm16Mono(
+        pcm16Bytes: ByteArray,
+        sampleRate: Int = AudioPcmStitcher.TARGET_SAMPLE_RATE
+    ): ByteArray {
+        val sampleCount = pcm16Bytes.size / 2
+        if (sampleCount <= 0) return pcm16Bytes.copyOf()
+        val inShorts = ShortArray(sampleCount)
+        ByteBuffer.wrap(pcm16Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(inShorts)
+        val floats = FloatArray(sampleCount) { i -> inShorts[i] / 32768f }
+        trimTtsReleaseThumpAndFadeInPlace(samples = floats, sampleRate = sampleRate)
+        val outBytes = ByteArray(sampleCount * 2)
+        val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until sampleCount) {
+            val s = (floats[i] * 32767f)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            outBuf.put(i, s.toShort())
+        }
+        return outBytes
     }
 
     fun applyCosineFadesInPlace(
