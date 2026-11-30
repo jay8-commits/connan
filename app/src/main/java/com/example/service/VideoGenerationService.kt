@@ -101,7 +101,8 @@ data class RenderBatchItem(
     val captionStyleOverride: CaptionStylePreset? = null,
     val safe3dTierOverride: Safe3dTier? = null,
     val burnCaptionsOverride: Boolean? = null,
-    val exportSrtOverride: Boolean? = null
+    val exportSrtOverride: Boolean? = null,
+    val sceneVideoUris: Map<Int, String> = emptyMap()
 )
 
 class VideoGenerationService : Service() {
@@ -176,6 +177,18 @@ class VideoGenerationService : Service() {
                         if (item.exportSrtOverride != null) {
                             put("export_srt_override", item.exportSrtOverride)
                         }
+                        if (item.sceneVideoUris.isNotEmpty()) {
+                            put(
+                                "scene_video_uris",
+                                JSONObject().apply {
+                                    item.sceneVideoUris.forEach { (sid, uriStr) ->
+                                        if (sid > 0 && uriStr.isNotBlank()) {
+                                            put(sid.toString(), uriStr)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -222,6 +235,20 @@ class VideoGenerationService : Service() {
                         val exportSrtOverride = if (obj.has("export_srt_override") && !obj.isNull("export_srt_override")) {
                             obj.optBoolean("export_srt_override")
                         } else null
+                        val sceneVideoUris = buildMap {
+                            val mapObj = obj.optJSONObject("scene_video_uris")
+                            if (mapObj != null) {
+                                val keys = mapObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val sid = k.toIntOrNull() ?: continue
+                                    val uriStr = mapObj.optString(k, "").trim()
+                                    if (sid > 0 && uriStr.isNotEmpty()) {
+                                        put(sid, uriStr)
+                                    }
+                                }
+                            }
+                        }
                         add(
                             RenderBatchItem(
                                 topic = obj.optString("topic", "").trim(),
@@ -240,7 +267,8 @@ class VideoGenerationService : Service() {
                                 captionStyleOverride = captionOverride,
                                 safe3dTierOverride = safe3dOverride,
                                 burnCaptionsOverride = burnCaptionsOverride,
-                                exportSrtOverride = exportSrtOverride
+                                exportSrtOverride = exportSrtOverride,
+                                sceneVideoUris = sceneVideoUris
                             )
                         )
                     }
@@ -827,7 +855,8 @@ class VideoGenerationService : Service() {
                 captionStyleOverride = activeCaptionStyle,
                 safe3dTierOverride = suggestedTier,
                 burnCaptionsOverride = activeBurnCaptions,
-                exportSrtOverride = activeExportSrt
+                exportSrtOverride = activeExportSrt,
+                sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
             )
             val retryItem = baseItem.copy(safe3dTierOverride = suggestedTier)
             return Safe3dFallbackPrompt(
@@ -932,7 +961,8 @@ class VideoGenerationService : Service() {
                     videoBitrateOverride = requestedVideoBitrate,
                     captionStyleOverride = activeCaptionStyle,
                     burnCaptionsOverride = activeBurnCaptions,
-                    exportSrtOverride = activeExportSrt
+                    exportSrtOverride = activeExportSrt,
+                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
                 )
                 val alts = TtsProviderType.entries.filter { it != activeProviderType }.let { list ->
                     if (preferPhoneFirst) {
@@ -1377,7 +1407,8 @@ class VideoGenerationService : Service() {
                     videoBitrateOverride = requestedVideoBitrate,
                     captionStyleOverride = activeCaptionStyle,
                     burnCaptionsOverride = activeBurnCaptions,
-                    exportSrtOverride = activeExportSrt
+                    exportSrtOverride = activeExportSrt,
+                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: settings.sceneVideoClips.associate { it.sceneId to it.uriString }
                 )
                 val initialCp = RenderCheckpoint(
                     title = topic,
@@ -1595,6 +1626,50 @@ class VideoGenerationService : Service() {
                 } else {
                     emptyMap()
                 }
+                val effectiveAttachedVideoUris = LinkedHashMap<Int, String>().apply {
+                    settings.sceneVideoClips.forEach { clip ->
+                        if (clip.sceneId > 0 && clip.uriString.isNotBlank()) {
+                            put(clip.sceneId, clip.uriString)
+                        }
+                    }
+                    batchItemForRetry?.sceneVideoUris?.forEach { (sid, uriStr) ->
+                        if (sid > 0 && uriStr.isNotBlank()) {
+                            put(sid, uriStr)
+                        }
+                    }
+                }
+                val videoRequests = com.example.tts.VideoClipRepository.extractSceneVideoRequests(
+                    htmlDocument = directCustomHtmlDoc,
+                    scenes = timelineScenes.map { it.scene },
+                    attachedSceneUris = effectiveAttachedVideoUris
+                )
+                val sceneVideos = if (videoRequests.isNotEmpty()) {
+                    publish(
+                        PipelineStep.PUPPET_RENDER,
+                        0.04f,
+                        0.64f,
+                        "Extracting ${videoRequests.size} documentary video clip(s) (12fps)..."
+                    )
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.example.tts.VideoClipRepository(applicationContext)
+                                .prefetchSceneVideos(
+                                    requests = videoRequests,
+                                    pexelsApiKey = settings.effectivePexelsApiKey
+                                )
+                        }.getOrDefault(emptyMap())
+                    }
+                } else {
+                    emptyMap()
+                }
+                val sceneTimeSpans = stitchedAudio.sceneStartMs.indices.map { i ->
+                    val sid = timelineScenes.getOrNull(i)?.scene?.sceneId?.takeIf { it > 0 } ?: (i + 1)
+                    Triple(
+                        sid,
+                        stitchedAudio.sceneStartMs[i] / 1000.0,
+                        stitchedAudio.sceneEndMs[i] / 1000.0
+                    )
+                }
                 val renderer = WebViewFrameRenderer.create(
                     context = applicationContext,
                     htmlDocument = htmlDoc,
@@ -1604,7 +1679,9 @@ class VideoGenerationService : Service() {
                     aspectRatioKey = aspectRatio.ratioKey,
                     episodeJson = episodeJson,
                     safe3dTier = active3dTier,
-                    sceneImagesDataUrls = sceneImagesDataUrls
+                    sceneImagesDataUrls = sceneImagesDataUrls,
+                    sceneVideos = sceneVideos,
+                    sceneTimeSpans = sceneTimeSpans
                 )
                 webViewFrameRenderer = renderer
 
@@ -1891,7 +1968,8 @@ class VideoGenerationService : Service() {
                                     videoBitrateOverride = requestedVideoBitrate,
                                     captionStyleOverride = activeCaptionStyle,
                                     burnCaptionsOverride = activeBurnCaptions,
-                                    exportSrtOverride = activeExportSrt
+                                    exportSrtOverride = activeExportSrt,
+                                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
                                 )).copy(safe3dTierOverride = suggested)
                             ) + remainingBatchItems
                         )

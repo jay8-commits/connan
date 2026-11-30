@@ -19,6 +19,7 @@ import com.example.model.ElevenLabsKeyEntry
 import com.example.model.PronunciationEntry
 import com.example.model.Safe3dMode
 import com.example.model.Safe3dTier
+import com.example.model.SceneVideoAttachment
 import com.example.model.StudioSettings
 import com.example.model.TtsProviderType
 import com.example.model.VideoQualityPreset
@@ -70,6 +71,7 @@ class SettingsDataStore(private val context: Context) {
         val BURN_CAPTIONS_ENABLED = booleanPreferencesKey("burn_captions_enabled")
         val EXPORT_SRT_FILE_ENABLED = booleanPreferencesKey("export_srt_file_enabled")
         val PEXELS_API_KEY = stringPreferencesKey("pexels_api_key")
+        val SCENE_VIDEO_CLIPS_JSON = stringPreferencesKey("scene_video_clips_json")
     }
 
     private fun cleanCredential(raw: String?): String =
@@ -119,7 +121,8 @@ class SettingsDataStore(private val context: Context) {
                     ),
                     burnCaptionsEnabled = prefs[Keys.BURN_CAPTIONS_ENABLED] ?: false,
                     exportSrtFileEnabled = prefs[Keys.EXPORT_SRT_FILE_ENABLED] ?: true,
-                    pexelsApiKey = cleanCredential(prefs[Keys.PEXELS_API_KEY])
+                    pexelsApiKey = cleanCredential(prefs[Keys.PEXELS_API_KEY]),
+                    sceneVideoClips = parseSceneVideoClips(prefs[Keys.SCENE_VIDEO_CLIPS_JSON])
                 )
             }.getOrElse { StudioSettings() }
         }
@@ -427,6 +430,61 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED] = sceneTransitionSwooshEnabled
             prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = darkAmbienceBedEnabled
         }
+    }
+
+    suspend fun upsertSceneVideoClip(attachment: SceneVideoAttachment) {
+        context.settingsDataStore.edit { prefs ->
+            val current = parseSceneVideoClips(prefs[Keys.SCENE_VIDEO_CLIPS_JSON])
+                .filterNot { it.sceneId == attachment.sceneId }
+            val updated = (current + attachment).sortedBy { it.sceneId }
+            prefs[Keys.SCENE_VIDEO_CLIPS_JSON] = serializeSceneVideoClips(updated)
+        }
+    }
+
+    suspend fun removeSceneVideoClip(sceneId: Int) {
+        context.settingsDataStore.edit { prefs ->
+            val updated = parseSceneVideoClips(prefs[Keys.SCENE_VIDEO_CLIPS_JSON])
+                .filterNot { it.sceneId == sceneId }
+            prefs[Keys.SCENE_VIDEO_CLIPS_JSON] = serializeSceneVideoClips(updated)
+        }
+    }
+
+    suspend fun clearSceneVideoClips() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SCENE_VIDEO_CLIPS_JSON] = "[]"
+        }
+    }
+
+    private fun parseSceneVideoClips(json: String?): List<SceneVideoAttachment> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val sceneId = obj.optInt("sceneId", 0)
+                    val uri = obj.optString("uriString", "").trim()
+                    val name = obj.optString("displayName", "").trim().ifBlank { "scene_${sceneId}.mp4" }
+                    if (sceneId > 0 && uri.isNotEmpty()) {
+                        add(SceneVideoAttachment(sceneId = sceneId, uriString = uri, displayName = name))
+                    }
+                }
+            }.sortedBy { it.sceneId }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeSceneVideoClips(list: List<SceneVideoAttachment>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("sceneId", item.sceneId)
+                    put("uriString", item.uriString)
+                    put("displayName", item.displayName)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     private fun parseElevenLabsKeys(json: String?): List<ElevenLabsKeyEntry> {

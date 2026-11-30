@@ -96,6 +96,8 @@ import com.example.render.Safe3dSupport
 import com.example.render.WebViewFrameRenderer
 import com.example.service.DiagnosticLogBuffer
 import com.example.tts.ImageAssetRepository
+import com.example.tts.SceneVideoClipManifest
+import com.example.tts.VideoClipRepository
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
 import com.example.ui.theme.ForgeCyan
@@ -202,6 +204,46 @@ fun PreviewScreen(
                 }.getOrDefault(emptyMap())
             }
             resolvedImagesKey = imageRequestKey
+        }
+    }
+
+    val attachedSceneVideoUris = remember(settings.sceneVideoClips) {
+        settings.sceneVideoClips.associate { it.sceneId to it.uriString }
+    }
+    val previewVideoRequests = remember(previewPlan?.htmlDocument, previewPlan?.parsedScenes, attachedSceneVideoUris) {
+        val plan = previewPlan ?: return@remember emptyList()
+        VideoClipRepository.extractSceneVideoRequests(
+            htmlDocument = plan.htmlDocument,
+            scenes = plan.parsedScenes,
+            attachedSceneUris = attachedSceneVideoUris
+        )
+    }
+    val videoRequestKey = remember(previewVideoRequests, settings.effectivePexelsApiKey) {
+        if (previewVideoRequests.isEmpty()) {
+            ""
+        } else {
+            previewVideoRequests.joinToString("|") { "${it.sceneId}:${it.localUriString}:${it.videoQuery}" } +
+                "|${settings.effectivePexelsApiKey.hashCode()}"
+        }
+    }
+    var resolvedSceneVideos by remember { mutableStateOf<Map<Int, SceneVideoClipManifest>>(emptyMap()) }
+    var resolvedVideosKey by remember { mutableStateOf("") }
+
+    LaunchedEffect(videoRequestKey) {
+        if (previewVideoRequests.isEmpty()) {
+            resolvedSceneVideos = emptyMap()
+            resolvedVideosKey = ""
+        } else {
+            resolvedSceneVideos = withContext(Dispatchers.IO) {
+                runCatching {
+                    VideoClipRepository(context.applicationContext)
+                        .prefetchSceneVideos(
+                            requests = previewVideoRequests,
+                            pexelsApiKey = settings.effectivePexelsApiKey
+                        )
+                }.getOrDefault(emptyMap())
+            }
+            resolvedVideosKey = videoRequestKey
         }
     }
 
@@ -321,6 +363,20 @@ fun PreviewScreen(
             evaluateHookScript(wv, WebViewFrameRenderer.buildSetAspectRatioScript(plan.aspectRatioKey))
             evaluateHookScript(wv, WebViewFrameRenderer.buildSetSceneTimingsScript(plan.durationsSec))
             evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
+        }
+    }
+
+    // Preload active scene's video frames on scene change
+    val activePreviewSceneNumber = previewPlan?.findSceneAtTime(currentTimeSec)?.sceneNumber
+    LaunchedEffect(pageLoaded, activePreviewSceneNumber, resolvedVideosKey) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val sid = activePreviewSceneNumber ?: return@LaunchedEffect
+        if (!pageLoaded) return@LaunchedEffect
+        if (resolvedSceneVideos.containsKey(sid)) {
+            evaluateHookScript(
+                wv,
+                "if(typeof window.__tfPreloadSceneVideo==='function'){window.__tfPreloadSceneVideo($sid);}"
+            )
         }
     }
 
@@ -494,6 +550,7 @@ fun PreviewScreen(
                                                     request: WebResourceRequest?
                                                 ): WebResourceResponse? {
                                                     return GlbAssetRepository.interceptWebViewRequest(ctx, request)
+                                                        ?: VideoClipRepository.interceptWebViewRequest(ctx, request)
                                                         ?: super.shouldInterceptRequest(view, request)
                                                 }
 
@@ -550,9 +607,13 @@ fun PreviewScreen(
                                         if (imageRequestKey.isNotEmpty() && resolvedImagesKey != imageRequestKey) {
                                             return@AndroidView
                                         }
+                                        if (videoRequestKey.isNotEmpty() && resolvedVideosKey != videoRequestKey) {
+                                            return@AndroidView
+                                        }
                                         webViewRef = wv
                                         val activeImages = if (imageRequestKey.isNotEmpty()) resolvedSceneImages else emptyMap()
-                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}_${resolvedImagesKey.hashCode()}"
+                                        val activeVideos = if (videoRequestKey.isNotEmpty()) resolvedSceneVideos else emptyMap()
+                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}_${resolvedImagesKey.hashCode()}_${resolvedVideosKey.hashCode()}"
                                         if (loadedDocKey != newDocKey) {
                                             loadedDocKey = newDocKey
                                             pageLoaded = false
@@ -562,7 +623,8 @@ fun PreviewScreen(
                                             val prepared = WebViewFrameRenderer.prepareHtmlForWebView(
                                                 htmlDocument = previewPlan.htmlDocument,
                                                 safe3dTier = resolved3dTier,
-                                                sceneImagesDataUrls = activeImages
+                                                sceneImagesDataUrls = activeImages,
+                                                sceneVideos = activeVideos
                                             )
                                             wv.loadDataWithBaseURL(
                                                 WebViewFrameRenderer.ASSET_BASE_URL,

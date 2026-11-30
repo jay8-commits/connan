@@ -124,6 +124,7 @@ fun SettingsScreen(
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val sfxCacheStats by viewModel.sfxCacheStats.collectAsStateWithLifecycle()
     val imageCacheStats by viewModel.imageCacheStats.collectAsStateWithLifecycle()
+    val videoCacheStats by viewModel.videoCacheStats.collectAsStateWithLifecycle()
     var show3dDoctorDialog by remember { mutableStateOf(false) }
 
     fun cleanInput(raw: String): String =
@@ -149,6 +150,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         viewModel.refreshSfxCacheStats()
         viewModel.refreshImageCacheStats()
+        viewModel.refreshVideoCacheStats()
     }
 
     LaunchedEffect(settings) {
@@ -1117,6 +1119,51 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("Clear Cached Images", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StudioOutline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cached Video Clips (tf_vid/)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val cachedVidMb = videoCacheStats.totalBytes / (1024.0 * 1024.0)
+                                Text(
+                                    text = "${videoCacheStats.clipCount} clip(s) • ${videoCacheStats.frameFileCount} frames • ${String.format(java.util.Locale.US, "%.1f", cachedVidMb)} MB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("video_cache_stats_text")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.clearVideoCache() },
+                                enabled = videoCacheStats.clipCount > 0,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_cached_videos_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Clear Cached Videos",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear Cached Videos", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }

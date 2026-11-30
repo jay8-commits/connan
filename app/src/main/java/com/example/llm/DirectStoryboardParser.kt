@@ -677,6 +677,9 @@ $normalizedSvg
                     .trim()
                     .lowercase()
                     .let { if (it == "wikimedia" || it == "pexels" || it == "auto") it else "auto" }
+                val videoQuery = obj.optString("videoQuery", "")
+                    .ifBlank { obj.optString("video_query", "") }
+                    .trim()
 
                 parsedScenes.add(
                     SceneScript(
@@ -707,7 +710,8 @@ $normalizedSvg
                         episodeTitle = rootTitle,
                         storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
                         imageQuery = imageQuery,
-                        imageSource = imageSource
+                        imageSource = imageSource,
+                        videoQuery = videoQuery
                     )
                 )
             }

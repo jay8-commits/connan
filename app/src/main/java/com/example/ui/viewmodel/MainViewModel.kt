@@ -38,6 +38,7 @@ import com.example.model.Safe3dMode
 import com.example.model.Safe3dTier
 import com.example.model.SavedVideoItem
 import com.example.model.SceneScript
+import com.example.model.SceneVideoAttachment
 import com.example.model.ScriptSourceMode
 import com.example.model.ShotFraming
 import com.example.model.StatusPill
@@ -75,8 +76,11 @@ import com.example.tts.ImageCacheStats
 import com.example.tts.PhoneTtsProvider
 import com.example.tts.SfxAssetRepository
 import com.example.tts.SfxCacheStats
+import com.example.tts.SceneVideoRequest
 import com.example.tts.TtsProvider
 import com.example.tts.TtsSynthesisRequest
+import com.example.tts.VideoCacheStats
+import com.example.tts.VideoClipRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val glbRepo by lazy { GlbAssetRepository(appContext) }
     private val sfxRepo by lazy { SfxAssetRepository(appContext) }
     private val imageRepo by lazy { ImageAssetRepository(appContext) }
+    private val videoClipRepo by lazy { VideoClipRepository(appContext) }
     private val elevenLabsClient by lazy { ElevenLabsClient(appContext) }
 
     val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow
@@ -206,6 +211,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _imageCacheStats = MutableStateFlow(ImageCacheStats(0, 0L))
     val imageCacheStats: StateFlow<ImageCacheStats> = _imageCacheStats.asStateFlow()
 
+    private val _videoCacheStats = MutableStateFlow(VideoCacheStats(0, 0, 0L))
+    val videoCacheStats: StateFlow<VideoCacheStats> = _videoCacheStats.asStateFlow()
+
+    private val _extractingSceneVideoId = MutableStateFlow<Int?>(null)
+    val extractingSceneVideoId: StateFlow<Int?> = _extractingSceneVideoId.asStateFlow()
+
     private var voiceTestJob: Job? = null
     @Volatile
     private var activeTestTrack: AudioTrack? = null
@@ -251,6 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshGlbModels()
         refreshSfxCacheStats()
         refreshImageCacheStats()
+        refreshVideoCacheStats()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
@@ -824,7 +836,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             videoBitrateOverride = snapshot.videoQuality.bitrateBps,
             captionStyleOverride = snapshot.captionStyle,
             burnCaptionsOverride = snapshot.burnCaptionsEnabled,
-            exportSrtOverride = snapshot.exportSrtFileEnabled
+            exportSrtOverride = snapshot.exportSrtFileEnabled,
+            sceneVideoUris = snapshot.sceneVideoClips.associate { it.sceneId to it.uriString }
         )
         val baseSummary = DirectStoryboardParser.estimatePreviewSummary(scriptDraft)
         val summary = "$baseSummary • ${selectedRatio.shortLabel} • ${snapshot.videoQuality.shortLabel} • ${snapshot.ttsProvider.displayName}"
@@ -1616,6 +1629,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("Cleared $cleared cached image(s)")
             } else {
                 showMessage("Image cache is already empty")
+            }
+        }
+    }
+
+    fun attachSceneVideoClip(sceneId: Int, uri: Uri) {
+        if (sceneId <= 0) return
+        viewModelScope.launch {
+            _extractingSceneVideoId.value = sceneId
+            try {
+                val uriStr = uri.toString()
+                val displayName = withContext(Dispatchers.IO) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    queryDisplayName(uri, fallback = "scene_${sceneId}.mp4")
+                }
+                settingsStore.upsertSceneVideoClip(
+                    SceneVideoAttachment(
+                        sceneId = sceneId,
+                        uriString = uriStr,
+                        displayName = displayName
+                    )
+                )
+                val resolved = withContext(Dispatchers.IO) {
+                    videoClipRepo.resolveVideoClip(
+                        request = SceneVideoRequest(
+                            sceneId = sceneId,
+                            localUriString = uriStr
+                        ),
+                        pexelsApiKey = settings.value.effectivePexelsApiKey
+                    )
+                }
+                _videoCacheStats.value = withContext(Dispatchers.IO) {
+                    runCatching { videoClipRepo.getCacheStats() }.getOrElse { VideoCacheStats(0, 0, 0L) }
+                }
+                if (resolved.frameUrls.isNotEmpty()) {
+                    showMessage("Attached '$displayName' to Scene $sceneId (${resolved.frameUrls.size} frames @ 12fps)")
+                } else {
+                    showMessage("Attached '$displayName' to Scene $sceneId (extraction failed: ${resolved.errorMessage ?: "unknown"})")
+                }
+            } finally {
+                _extractingSceneVideoId.value = null
+            }
+        }
+    }
+
+    fun removeSceneVideoClip(sceneId: Int) {
+        viewModelScope.launch {
+            settingsStore.removeSceneVideoClip(sceneId)
+            showMessage("Removed video clip from Scene $sceneId")
+        }
+    }
+
+    fun clearSceneVideoClips() {
+        viewModelScope.launch {
+            settingsStore.clearSceneVideoClips()
+            showMessage("Cleared attached scene video clips")
+        }
+    }
+
+    fun refreshVideoCacheStats() {
+        viewModelScope.launch {
+            _videoCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { videoClipRepo.getCacheStats() }.getOrElse { VideoCacheStats(0, 0, 0L) }
+            }
+        }
+    }
+
+    fun clearVideoCache() {
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) {
+                runCatching { videoClipRepo.clearCache() }.getOrDefault(0)
+            }
+            _videoCacheStats.value = withContext(Dispatchers.IO) {
+                runCatching { videoClipRepo.getCacheStats() }.getOrElse { VideoCacheStats(0, 0, 0L) }
+            }
+            if (cleared > 0) {
+                showMessage("Cleared $cleared cached video clip(s)")
+            } else {
+                showMessage("Video clip cache is already empty")
             }
         }
     }

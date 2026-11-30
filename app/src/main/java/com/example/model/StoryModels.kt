@@ -582,7 +582,8 @@ data class SceneScript(
     val episodeTitle: String = "",
     val storyNiche: StoryNiche? = null,
     val imageQuery: String = "",
-    val imageSource: String = "auto"
+    val imageSource: String = "auto",
+    val videoQuery: String = ""
 ) {
     val effectiveVisualDescription: String
         get() = visualDescription.ifBlank { backgroundPrompt }
@@ -614,6 +615,12 @@ data class ImportedClipItem(
     val uriString: String,
     val displayName: String,
     val isVideo: Boolean
+)
+
+data class SceneVideoAttachment(
+    val sceneId: Int,
+    val uriString: String,
+    val displayName: String
 )
 
 data class ElevenLabsKeyEntry(
@@ -975,7 +982,8 @@ data class StudioSettings(
     val voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
     val burnCaptionsEnabled: Boolean = false,
     val exportSrtFileEnabled: Boolean = true,
-    val pexelsApiKey: String = ""
+    val pexelsApiKey: String = "",
+    val sceneVideoClips: List<SceneVideoAttachment> = emptyList()
 ) {
     val effectiveTtsBaseUrl: String
         get() = ttsBaseUrl.ifBlank { "https://api.elevenlabs.io" }.replace("\r", "").replace("\n", "").trim()

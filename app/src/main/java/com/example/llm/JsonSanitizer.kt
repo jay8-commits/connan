@@ -678,6 +678,9 @@ object JsonSanitizer {
             .trim()
             .lowercase()
             .let { if (it == "wikimedia" || it == "pexels" || it == "auto") it else "auto" }
+        val videoQuery = obj.optString("videoQuery", "")
+            .ifBlank { obj.optString("video_query", "") }
+            .trim()
 
         return SceneScript(
             sceneId = sceneId,
@@ -735,7 +738,8 @@ object JsonSanitizer {
             episodeTitle = episodeTitle,
             storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
             imageQuery = imageQuery,
-            imageSource = imageSource
+            imageSource = imageSource,
+            videoQuery = videoQuery
         )
     }
 

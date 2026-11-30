@@ -42,13 +42,16 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -63,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,6 +90,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
 import com.example.llm.DirectStoryboardParser
 import com.example.model.PipelineStep
+import com.example.model.SceneVideoAttachment
 import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.render.Safe3dSupport
@@ -118,12 +123,15 @@ fun StudioScreen(
     val progress by viewModel.progress.collectAsStateWithLifecycle()
     val directScriptText by viewModel.directScriptText.collectAsStateWithLifecycle()
     val aspectRatio by viewModel.aspectRatio.collectAsStateWithLifecycle()
+    val selectedStyle by viewModel.selectedStyle.collectAsStateWithLifecycle()
     val stagedRenderQueue by viewModel.stagedRenderQueue.collectAsStateWithLifecycle()
     val availableCheckpoint by viewModel.availableCheckpoint.collectAsStateWithLifecycle()
     val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val glbModels by viewModel.glbModels.collectAsStateWithLifecycle()
+    val extractingSceneVideoId by viewModel.extractingSceneVideoId.collectAsStateWithLifecycle()
     var show3dDoctorDialog by remember { mutableStateOf(false) }
+    var targetSceneVideoId by remember { mutableIntStateOf(1) }
 
     val static3dReport = remember(directScriptText, glbModels) {
         viewModel.inspectStatic3dHtml(directScriptText)
@@ -148,6 +156,15 @@ fun StudioScreen(
         onResult = { uri ->
             if (uri != null) {
                 viewModel.importDirectScriptFile(uri)
+            }
+        }
+    )
+
+    val sceneVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                viewModel.attachSceneVideoClip(targetSceneVideoId, uri)
             }
         }
     )
@@ -204,6 +221,33 @@ fun StudioScreen(
                 },
                 onOpenPreview = onOpenPreviewTab,
                 onClear = { viewModel.updateDirectScriptText("") }
+            )
+
+            // Per-scene CCTV / Documentary MP4 Video Clip Attachment Card
+            val detectedSceneIds = remember(directScriptText, selectedStyle) {
+                if (directScriptText.isBlank()) {
+                    listOf(1, 2, 3, 4)
+                } else {
+                    runCatching {
+                        DirectStoryboardParser.parse(directScriptText, selectedStyle)
+                            .scenes
+                            .mapIndexed { idx, s -> s.sceneId.takeIf { it > 0 } ?: (idx + 1) }
+                            .distinct()
+                            .ifEmpty { listOf(1, 2, 3, 4) }
+                    }.getOrElse { listOf(1, 2, 3, 4) }
+                }
+            }
+            SceneVideoAttachmentsCard(
+                detectedSceneIds = detectedSceneIds,
+                selectedSceneId = targetSceneVideoId,
+                onSelectSceneId = { targetSceneVideoId = it.coerceIn(1, 99) },
+                attachedClips = settings.sceneVideoClips,
+                extractingSceneId = extractingSceneVideoId,
+                onAttachClipClick = {
+                    sceneVideoLauncher.launch(arrayOf("video/mp4", "video/*"))
+                },
+                onRemoveClip = { viewModel.removeSceneVideoClip(it) },
+                onClearAll = { viewModel.clearSceneVideoClips() }
             )
 
             if (static3dReport.isWebGl) {
@@ -1005,6 +1049,254 @@ private fun DirectScriptInputCard(
                             text = "Clear Script",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SceneVideoAttachmentsCard(
+    detectedSceneIds: List<Int>,
+    selectedSceneId: Int,
+    onSelectSceneId: (Int) -> Unit,
+    attachedClips: List<SceneVideoAttachment>,
+    extractingSceneId: Int?,
+    onAttachClipClick: () -> Unit,
+    onRemoveClip: (Int) -> Unit,
+    onClearAll: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(ForgeCyan.copy(alpha = 0.5f), StudioOutline.copy(alpha = 0.8f))
+            )
+        ),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("scene_video_attachments_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ForgeCyan.copy(alpha = 0.14f))
+                            .border(1.dp, ForgeCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Videocam,
+                            contentDescription = "Scene Video Clips",
+                            tint = ForgeCyan,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Scene Video Clips (CCTV / B-Roll)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Extracts 12fps frames (640×360 JPEG) to tf_vid/ for smooth WebView playback",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                if (attachedClips.isNotEmpty()) {
+                    Surface(
+                        color = ForgeCyan.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        border = BorderStroke(0.8.dp, ForgeCyan.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "${attachedClips.size} attached",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ForgeCyan,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Scene ID picker + stepper
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val chipIds = (detectedSceneIds + selectedSceneId).distinct().sorted()
+                    chipIds.forEach { sid ->
+                        val isSelected = sid == selectedSceneId
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSelectSceneId(sid) },
+                            label = {
+                                Text(
+                                    text = "Scene $sid",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ForgeCyan.copy(alpha = 0.2f),
+                                selectedLabelColor = ForgeCyan
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("scene_video_target_chip_$sid")
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { onSelectSceneId((selectedSceneId - 1).coerceAtLeast(1)) },
+                    enabled = selectedSceneId > 1,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = "Previous scene ID",
+                        tint = TextSecondary
+                    )
+                }
+                IconButton(
+                    onClick = { onSelectSceneId((selectedSceneId + 1).coerceAtMost(99)) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Next scene ID",
+                        tint = ForgeCyan
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onAttachClipClick,
+                enabled = extractingSceneId == null,
+                border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.65f)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("attach_scene_video_clip_button")
+            ) {
+                if (extractingSceneId != null) {
+                    CircularProgressIndicator(
+                        color = ForgeCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Extracting Scene $extractingSceneId frames (12fps)...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ForgeCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.FileUpload,
+                        contentDescription = "Attach Scene Video Clip",
+                        tint = ForgeCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Attach Scene Video Clip (Scene $selectedSceneId)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ForgeCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (attachedClips.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    attachedClips.sortedBy { it.sceneId }.forEach { clip ->
+                        Surface(
+                            color = StudioSurfaceElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, StudioOutline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Scene #${clip.sceneId} • ${clip.displayName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onRemoveClip(clip.sceneId) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("remove_scene_video_${clip.sceneId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove Scene ${clip.sceneId} video clip",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onClearAll,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("clear_scene_videos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Clear attached scene videos",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Clips", color = TextSecondary)
+                        }
                     }
                 }
             }
