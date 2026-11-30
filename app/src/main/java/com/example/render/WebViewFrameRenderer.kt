@@ -113,10 +113,12 @@ class WebViewFrameRenderer private constructor(
         const val ASSET_BASE_URL = "file:///android_asset/"
         private const val THREE_JS_SCRIPT_TAG = "<script src=\"three.min.js\"></script>"
         private const val GLTF_LOADER_SCRIPT_TAG = "<script src=\"GLTFLoader.js\"></script>"
+        private const val HELVETIKER_FONT_SCRIPT_TAG = "<script src=\"helvetiker_bold.typeface.js\"></script>"
         private val THREE_SCRIPT_TAG_REGEX = Regex(
             """<script\b[^>]*\bsrc\s*=\s*["'][^"']*three\.min\.js[^"']*["'][^>]*>\s*</script>""",
             RegexOption.IGNORE_CASE
         )
+        private val BARE_TEXT_GEOMETRY_REGEX = Regex("""\bTextGeometry\b""")
 
         const val MODEL_LOAD_TIMEOUT_MESSAGE = "The 3D models did not finish loading"
         const val ASYNC_MODEL_READY_TIMEOUT_MS = 60_000L
@@ -223,6 +225,10 @@ class WebViewFrameRenderer private constructor(
          * - When the HTML references `THREE.GLTFLoader` and does not already include `GLTFLoader.js`,
          *   injects `<script src="GLTFLoader.js"></script>` right AFTER `three.min.js` (injecting
          *   `three.min.js` too when needed).
+         * - When the HTML references `TF_FONT_HELVETIKER_BOLD`, `THREE.Font`, or `TextGeometry` and
+         *   does not already include `helvetiker_bold.typeface.js`, injects
+         *   `<script src="helvetiker_bold.typeface.js"></script>` right AFTER `three.min.js` (and
+         *   `GLTFLoader.js` if present).
          * - Injects the WebGL diagnostics & Safe 3D shim (`preserveDrawingBuffer=true`, context loss
          *   tracking, draw call/triangle stats, GPU info, and Tier 1/2 WebGL1/safe options).
          */
@@ -234,14 +240,21 @@ class WebViewFrameRenderer private constructor(
             if (trimmed.isEmpty()) return htmlDocument
 
             val referencesGltfLoader = htmlDocument.contains("THREE.GLTFLoader")
-            val referencesThree = htmlDocument.contains("THREE.") || referencesGltfLoader
+            val referencesTfFont = htmlDocument.contains("TF_FONT_HELVETIKER_BOLD") ||
+                htmlDocument.contains("THREE.Font") ||
+                htmlDocument.contains("THREE.TextGeometry") ||
+                htmlDocument.contains("THREE.TextBufferGeometry") ||
+                BARE_TEXT_GEOMETRY_REGEX.containsMatchIn(htmlDocument)
+            val referencesThree = htmlDocument.contains("THREE.") || referencesGltfLoader || referencesTfFont
             val hasThreeScript = htmlDocument.contains("three.min.js", ignoreCase = true)
             val hasGltfLoaderScript = htmlDocument.contains("GLTFLoader.js", ignoreCase = true)
+            val hasFontScript = htmlDocument.contains("helvetiker_bold.typeface.js", ignoreCase = true)
             val needsGltfInjection = referencesGltfLoader && !hasGltfLoaderScript
+            val needsFontInjection = referencesTfFont && !hasFontScript
             val usesWebGl = Safe3dSupport.isWebGlHtml(htmlDocument)
             val hasWebGlShim = htmlDocument.contains("__tfWebGlPatched")
 
-            val threeTagMatchForExistingScript = if (hasThreeScript && needsGltfInjection) {
+            val threeTagMatchForExistingScript = if (hasThreeScript && (needsGltfInjection || needsFontInjection)) {
                 THREE_SCRIPT_TAG_REGEX.find(htmlDocument)
             } else {
                 null
@@ -259,9 +272,19 @@ class WebViewFrameRenderer private constructor(
                         append(GLTF_LOADER_SCRIPT_TAG)
                         append('\n')
                     }
-                } else if (needsGltfInjection && threeTagMatchForExistingScript == null) {
-                    append(GLTF_LOADER_SCRIPT_TAG)
-                    append('\n')
+                    if (needsFontInjection) {
+                        append(HELVETIKER_FONT_SCRIPT_TAG)
+                        append('\n')
+                    }
+                } else if (threeTagMatchForExistingScript == null) {
+                    if (needsGltfInjection) {
+                        append(GLTF_LOADER_SCRIPT_TAG)
+                        append('\n')
+                    }
+                    if (needsFontInjection) {
+                        append(HELVETIKER_FONT_SCRIPT_TAG)
+                        append('\n')
+                    }
                 }
             }
 
@@ -284,12 +307,22 @@ class WebViewFrameRenderer private constructor(
                 }
             }
 
-            if (hasThreeScript && needsGltfInjection && threeTagMatchForExistingScript != null) {
+            if (hasThreeScript && (needsGltfInjection || needsFontInjection) && threeTagMatchForExistingScript != null) {
                 val matchInResult = THREE_SCRIPT_TAG_REGEX.find(result)
                 if (matchInResult != null) {
+                    val afterThree = buildString {
+                        if (needsGltfInjection) {
+                            append('\n')
+                            append(GLTF_LOADER_SCRIPT_TAG)
+                        }
+                        if (needsFontInjection) {
+                            append('\n')
+                            append(HELVETIKER_FONT_SCRIPT_TAG)
+                        }
+                    }
                     val insertPos = matchInResult.range.last + 1
                     result = result.substring(0, insertPos) +
-                        "\n$GLTF_LOADER_SCRIPT_TAG" +
+                        afterThree +
                         result.substring(insertPos)
                 }
             }

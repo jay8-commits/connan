@@ -310,7 +310,8 @@ object Safe3dSupport {
         "orbitcontrols",
         "effectcomposer",
         "fontloader",
-        "textgeometry",
+        "tf_font_helvetiker_bold",
+        "not an instance of three.font",
         "capsulegeometry",
         "roundedboxgeometry",
         "textureloader"
@@ -323,8 +324,11 @@ object Safe3dSupport {
         if (lower.contains("gltfloader")) {
             return "Hindi ma-load ang GLTFLoader: tiyaking classic THREE.GLTFLoader ang gamit at naka-bundle ang three@0.128.0 GLTFLoader.js sa app/src/main/assets/GLTFLoader.js. Error: $raw"
         }
+        if (lower.contains("fontloader") || lower.contains("tf_font_helvetiker_bold") || lower.contains("not an instance of three.font")) {
+            return "Huwag gumamit ng FontLoader.load (walang file access offline). Gamitin ang global font: const font = new THREE.Font(window.TF_FONT_HELVETIKER_BOLD); new THREE.TextGeometry(\"TEXT\", {font:font, size:0.6, height:0.15, curveSegments:4, bevelEnabled:false}); geo.center(). Error: $raw"
+        }
         if (THREE_R128_ERROR_PATTERNS.any { lower.contains(it) }) {
-            return "Ang naka-bundle na Three.js sa app ay r128 core only (walang OrbitControls, EffectComposer, FontLoader, TextGeometry, CapsuleGeometry, RoundedBoxGeometry, o external imports). Error: $raw"
+            return "Ang naka-bundle na Three.js sa app ay r128 core only (walang OrbitControls, EffectComposer, FontLoader.load, CapsuleGeometry, RoundedBoxGeometry, o external imports; para sa 3D text gamitin ang new THREE.Font(window.TF_FONT_HELVETIKER_BOLD) at THREE.TextGeometry). Error: $raw"
         }
         return null
     }
@@ -344,8 +348,7 @@ object Safe3dSupport {
     private val UNSUPPORTED_THREE_SYMBOLS = listOf(
         "OrbitControls" to "OrbitControls is not in bundled Three.js r128 core.",
         "EffectComposer" to "EffectComposer is not in bundled Three.js r128 core.",
-        "FontLoader" to "FontLoader is not in bundled Three.js r128 core.",
-        "TextGeometry" to "TextGeometry is not in bundled Three.js r128 core.",
+        "FontLoader" to "FontLoader.load is unavailable offline (no file access); use new THREE.Font(window.TF_FONT_HELVETIKER_BOLD) with THREE.TextGeometry.",
         "CapsuleGeometry" to "CapsuleGeometry is not in Three.js r128 core (added in newer Three.js).",
         "RoundedBoxGeometry" to "RoundedBoxGeometry is not in bundled Three.js r128 core.",
         "THREE.Clock" to "THREE.Clock advances on real wall-clock time; use the deterministic t parameter from seekToTime(t).",
@@ -353,6 +356,8 @@ object Safe3dSupport {
     )
     private val BARE_GLTF_LOADER_REGEX = Regex("""\bGLTFLoader\b""")
     private val CLASSIC_THREE_GLTF_LOADER_REGEX = Regex("""\bTHREE\s*\.\s*GLTFLoader\b""")
+    private val BARE_TEXT_GEOMETRY_REGEX = Regex("""\bTextGeometry\b""")
+    private val CLASSIC_THREE_TEXT_GEOMETRY_REGEX = Regex("""\bTHREE\s*\.\s*TextGeometry\b""")
 
     /**
      * Read-only static validation for 3D WebGL HTML. Never alters the HTML string.
@@ -408,6 +413,30 @@ object Safe3dSupport {
                     StaticCheckSeverity.ERROR,
                     "GLTFLOADER",
                     "GLTFLoader detected without global THREE.GLTFLoader; use classic new THREE.GLTFLoader()."
+                )
+            )
+        }
+
+        // Bare TextGeometry (without THREE.TextGeometry) fails offline; THREE.TextGeometry with THREE.Font(window.TF_FONT_HELVETIKER_BOLD) is supported.
+        val hasBareTextGeometry = BARE_TEXT_GEOMETRY_REGEX.containsMatchIn(scriptBodies)
+        val hasClassicTextGeometry = CLASSIC_THREE_TEXT_GEOMETRY_REGEX.containsMatchIn(scriptBodies)
+        if (hasBareTextGeometry && !hasClassicTextGeometry) {
+            errors.add(
+                Html3dStaticIssue(
+                    StaticCheckSeverity.ERROR,
+                    "TEXTGEOMETRY",
+                    "TextGeometry detected without global THREE.TextGeometry; use new THREE.TextGeometry(\"TEXT\", {font: new THREE.Font(window.TF_FONT_HELVETIKER_BOLD), size: 0.6, height: 0.15, curveSegments: 4, bevelEnabled: false})."
+                )
+            )
+        } else if (hasClassicTextGeometry &&
+            !scriptBodies.contains("THREE.Font") &&
+            !scriptBodies.contains("TF_FONT_HELVETIKER_BOLD")
+        ) {
+            warnings.add(
+                Html3dStaticIssue(
+                    StaticCheckSeverity.WARN,
+                    "THREE_TEXT_NO_FONT",
+                    "THREE.TextGeometry detected without THREE.Font(window.TF_FONT_HELVETIKER_BOLD); pass {font: new THREE.Font(window.TF_FONT_HELVETIKER_BOLD), ...}."
                 )
             )
         }

@@ -398,4 +398,74 @@ class Safe3dRenderingTest {
         assertTrue(html.contains("window.__toonforgeReady"))
         assertFalse(Safe3dSupport.runStatic3dHtmlChecks(html).hasErrors)
     }
+
+    // ---- 8. Bundled 3D Text Font (TF_FONT_HELVETIKER_BOLD) + THREE.TextGeometry ----
+
+    @Test
+    fun helvetikerBoldFontAsset_isPresentValidAndNonModule() {
+        val candidates = listOf(
+            File("src/main/assets/helvetiker_bold.typeface.js"),
+            File("app/src/main/assets/helvetiker_bold.typeface.js")
+        )
+        val fontFile = candidates.firstOrNull { it.isFile }
+        assertNotNull("Expected app/src/main/assets/helvetiker_bold.typeface.js to exist", fontFile)
+
+        val js = fontFile!!.readText(Charsets.UTF_8)
+        assertTrue(
+            "Font asset must define window.TF_FONT_HELVETIKER_BOLD",
+            js.startsWith("window.TF_FONT_HELVETIKER_BOLD = {")
+        )
+        assertTrue("Font asset must include glyphs", js.contains("\"glyphs\""))
+        assertTrue("Font asset must be Helvetiker", js.contains("\"familyName\":\"Helvetiker\""))
+        assertFalse(
+            "Font asset must not use ES module import/export",
+            Regex("""(?m)^\s*(import|export)\s+""").containsMatchIn(js)
+        )
+    }
+
+    @Test
+    fun prepareHtmlForWebView_injectsHelvetikerFontScriptOnlyWhen3dTextUsed() {
+        val plainSvg = "<html><head></head><body><svg></svg></body></html>"
+        assertEquals(plainSvg, WebViewFrameRenderer.prepareHtmlForWebView(plainSvg))
+
+        val htmlWithoutScriptTags = """
+            <html><head><title>3D Text</title></head><body><script>
+              const r = new THREE.WebGLRenderer();
+              const font = new THREE.Font(window.TF_FONT_HELVETIKER_BOLD);
+              const geo = new THREE.TextGeometry("HELLO", {font:font, size:0.6, height:0.15, curveSegments:4, bevelEnabled:false});
+              geo.center();
+              window.seekToTime = function(t) {};
+            </script></body></html>
+        """.trimIndent()
+        val prepared = WebViewFrameRenderer.prepareHtmlForWebView(htmlWithoutScriptTags)
+        assertTrue(prepared.contains("<script src=\"three.min.js\"></script>"))
+        assertTrue(prepared.contains("<script src=\"helvetiker_bold.typeface.js\"></script>"))
+        assertTrue(
+            prepared.indexOf("three.min.js") < prepared.indexOf("helvetiker_bold.typeface.js")
+        )
+        // Idempotent on second call
+        assertEquals(prepared, WebViewFrameRenderer.prepareHtmlForWebView(prepared))
+
+        // When three.min.js already exists in <head>, injects font script right after three.min.js
+        val htmlWithExistingThree = """
+            <html><head>
+            <script src="three.min.js"></script>
+            </head><body><script>
+              const r = new THREE.WebGLRenderer();
+              const font = new THREE.Font(window.TF_FONT_HELVETIKER_BOLD);
+              const geo = new THREE.TextGeometry("HI", {font:font, size:0.6, height:0.15, curveSegments:4, bevelEnabled:false});
+            </script></body></html>
+        """.trimIndent()
+        val injectedAfterThree = WebViewFrameRenderer.prepareHtmlForWebView(htmlWithExistingThree)
+        assertTrue(
+            injectedAfterThree.contains("<script src=\"three.min.js\"></script>\n<script src=\"helvetiker_bold.typeface.js\"></script>")
+        )
+        assertEquals(1, Regex("helvetiker_bold\\.typeface\\.js").findAll(injectedAfterThree).count())
+
+        // Static validator passes cleanly for THREE.Font(window.TF_FONT_HELVETIKER_BOLD) + THREE.TextGeometry
+        val report = Safe3dSupport.runStatic3dHtmlChecks(htmlWithoutScriptTags)
+        assertTrue(report.isWebGl)
+        assertFalse("Unexpected errors: ${report.errors}", report.hasErrors)
+        assertFalse("Unexpected warnings: ${report.warnings}", report.hasWarnings)
+    }
 }
