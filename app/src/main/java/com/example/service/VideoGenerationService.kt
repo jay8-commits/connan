@@ -99,7 +99,9 @@ data class RenderBatchItem(
     val ttsProviderOverride: TtsProviderType? = null,
     val videoBitrateOverride: Int? = null,
     val captionStyleOverride: CaptionStylePreset? = null,
-    val safe3dTierOverride: Safe3dTier? = null
+    val safe3dTierOverride: Safe3dTier? = null,
+    val burnCaptionsOverride: Boolean? = null,
+    val exportSrtOverride: Boolean? = null
 )
 
 class VideoGenerationService : Service() {
@@ -168,6 +170,12 @@ class VideoGenerationService : Service() {
                         if (item.safe3dTierOverride != null) {
                             put("safe_3d_tier_override", item.safe3dTierOverride.storageKey)
                         }
+                        if (item.burnCaptionsOverride != null) {
+                            put("burn_captions_override", item.burnCaptionsOverride)
+                        }
+                        if (item.exportSrtOverride != null) {
+                            put("export_srt_override", item.exportSrtOverride)
+                        }
                     }
                 )
             }
@@ -208,6 +216,12 @@ class VideoGenerationService : Service() {
                         }
                         val safe3dRaw = obj.optString("safe_3d_tier_override", "").trim()
                         val safe3dOverride = Safe3dTier.fromRaw(safe3dRaw)
+                        val burnCaptionsOverride = if (obj.has("burn_captions_override") && !obj.isNull("burn_captions_override")) {
+                            obj.optBoolean("burn_captions_override")
+                        } else null
+                        val exportSrtOverride = if (obj.has("export_srt_override") && !obj.isNull("export_srt_override")) {
+                            obj.optBoolean("export_srt_override")
+                        } else null
                         add(
                             RenderBatchItem(
                                 topic = obj.optString("topic", "").trim(),
@@ -224,7 +238,9 @@ class VideoGenerationService : Service() {
                                 ttsProviderOverride = providerOverride,
                                 videoBitrateOverride = bitrateOverride,
                                 captionStyleOverride = captionOverride,
-                                safe3dTierOverride = safe3dOverride
+                                safe3dTierOverride = safe3dOverride,
+                                burnCaptionsOverride = burnCaptionsOverride,
+                                exportSrtOverride = exportSrtOverride
                             )
                         )
                     }
@@ -783,6 +799,8 @@ class VideoGenerationService : Service() {
         var requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: 12_000_000)
             .coerceAtLeast(2_000_000)
         var activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: CaptionStylePreset.CLASSIC_DARK
+        var activeBurnCaptions = batchItemForRetry?.burnCaptionsOverride ?: false
+        var activeExportSrt = batchItemForRetry?.exportSrtOverride ?: true
         var isWebGlCustomHtml = false
         var active3dTier = batchItemForRetry?.safe3dTierOverride ?: Safe3dTier.TIER_0_STANDARD
 
@@ -807,7 +825,9 @@ class VideoGenerationService : Service() {
                 ttsProviderOverride = activeProviderType,
                 videoBitrateOverride = requestedVideoBitrate,
                 captionStyleOverride = activeCaptionStyle,
-                safe3dTierOverride = suggestedTier
+                safe3dTierOverride = suggestedTier,
+                burnCaptionsOverride = activeBurnCaptions,
+                exportSrtOverride = activeExportSrt
             )
             val retryItem = baseItem.copy(safe3dTierOverride = suggestedTier)
             return Safe3dFallbackPrompt(
@@ -831,6 +851,8 @@ class VideoGenerationService : Service() {
             requestedVideoBitrate = (batchItemForRetry?.videoBitrateOverride ?: settings.videoQuality.bitrateBps)
                 .coerceAtLeast(2_000_000)
             activeCaptionStyle = batchItemForRetry?.captionStyleOverride ?: settings.captionStyle
+            activeBurnCaptions = batchItemForRetry?.burnCaptionsOverride ?: settings.burnCaptionsEnabled
+            activeExportSrt = batchItemForRetry?.exportSrtOverride ?: settings.exportSrtFileEnabled
             val videoWidth = resumeCheckpoint?.videoWidth ?: aspectRatio.width
             val videoHeight = resumeCheckpoint?.videoHeight ?: aspectRatio.height
             if (effectiveDirectScript.isBlank()) {
@@ -908,7 +930,9 @@ class VideoGenerationService : Service() {
                     niche = niche,
                     ttsProviderOverride = activeProviderType,
                     videoBitrateOverride = requestedVideoBitrate,
-                    captionStyleOverride = activeCaptionStyle
+                    captionStyleOverride = activeCaptionStyle,
+                    burnCaptionsOverride = activeBurnCaptions,
+                    exportSrtOverride = activeExportSrt
                 )
                 val alts = TtsProviderType.entries.filter { it != activeProviderType }.let { list ->
                     if (preferPhoneFirst) {
@@ -1351,7 +1375,9 @@ class VideoGenerationService : Service() {
                     niche = niche,
                     ttsProviderOverride = activeProviderType,
                     videoBitrateOverride = requestedVideoBitrate,
-                    captionStyleOverride = activeCaptionStyle
+                    captionStyleOverride = activeCaptionStyle,
+                    burnCaptionsOverride = activeBurnCaptions,
+                    exportSrtOverride = activeExportSrt
                 )
                 val initialCp = RenderCheckpoint(
                     title = topic,
@@ -1660,7 +1686,7 @@ class VideoGenerationService : Service() {
                 customSprites = customSprites,
                 externalClipFrameSource = externalClipFrameSource,
                 frameBitmapProvider = frameProvider,
-                overlayCaptionsOnCustomFrames = true,
+                overlayCaptionsOnCustomFrames = activeBurnCaptions,
                 videoBitrate = resumeCheckpoint?.videoBitrate ?: requestedVideoBitrate,
                 videoWidth = videoWidth,
                 videoHeight = videoHeight,
@@ -1689,6 +1715,7 @@ class VideoGenerationService : Service() {
                 sceneStartMs = sceneStartMsList,
                 sceneEndMs = sceneEndMsList,
                 captionStyle = activeCaptionStyle,
+                burnCaptionsEnabled = activeBurnCaptions,
                 isWebGlScene = isWebGlCustomHtml,
                 onThermalCheck = { framesInRun ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -1751,6 +1778,26 @@ class VideoGenerationService : Service() {
                     }
                 }
             )
+
+            // Save sidecar .srt file alongside exported video when enabled
+            if (activeExportSrt) {
+                val srtContent = com.example.render.SrtSubtitleGenerator.generateSrtContent(timelineScenes)
+                if (srtContent.isNotBlank()) {
+                    val (localSrt, publicSrtUri) = galleryRepo.saveSrtSidecar(
+                        srtContent = srtContent,
+                        videoDisplayName = exportRes.displayName
+                    )
+                    val srtName = VideoGalleryRepository.srtFileNameForVideo(exportRes.displayName)
+                    if (localSrt != null || publicSrtUri != null) {
+                        DiagnosticLogBuffer.record(
+                            "SRT_EXPORT",
+                            "Saved sidecar subtitle $srtName (${srtContent.lines().size} lines)"
+                        )
+                    } else {
+                        appendWarning("Hindi nai-save ang .srt sidecar ($srtName); MP4 export nagpatuloy.")
+                    }
+                }
+            }
 
             // Success -> delete durable checkpoint
             latestCheckpoint = null
@@ -1818,7 +1865,9 @@ class VideoGenerationService : Service() {
                                     niche = niche,
                                     ttsProviderOverride = activeProviderType,
                                     videoBitrateOverride = requestedVideoBitrate,
-                                    captionStyleOverride = activeCaptionStyle
+                                    captionStyleOverride = activeCaptionStyle,
+                                    burnCaptionsOverride = activeBurnCaptions,
+                                    exportSrtOverride = activeExportSrt
                                 )).copy(safe3dTierOverride = suggested)
                             ) + remainingBatchItems
                         )

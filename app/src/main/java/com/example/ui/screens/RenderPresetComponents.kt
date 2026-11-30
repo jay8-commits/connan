@@ -25,7 +25,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,13 +61,138 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextSecondary
 
 @Composable
+fun BurnCaptionsAndSrtToggleSection(
+    burnCaptionsEnabled: Boolean,
+    exportSrtEnabled: Boolean,
+    onToggleBurnCaptions: (Boolean) -> Unit,
+    onToggleExportSrt: (Boolean) -> Unit,
+    burnTestTag: String,
+    srtTestTag: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            color = StudioSurfaceElevated,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (burnCaptionsEnabled) ForgeCyan.copy(alpha = 0.5f) else StudioOutline
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Burned-In Captions",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Render word-by-word captions onto the video frames (turn off for clean documentary/LEMMiNO visuals)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = burnCaptionsEnabled,
+                    onCheckedChange = onToggleBurnCaptions,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = StudioObsidian,
+                        checkedTrackColor = ForgeCyan,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = StudioSurface
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(burnTestTag)
+                )
+            }
+        }
+
+        Surface(
+            color = StudioSurfaceElevated,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (exportSrtEnabled) ForgeMint.copy(alpha = 0.45f) else StudioOutline
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Export .SRT Sidecar",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Save a timed .srt subtitle file alongside the exported video (in Downloads/ToonForgeTagalog)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = exportSrtEnabled,
+                    onCheckedChange = onToggleExportSrt,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = StudioObsidian,
+                        checkedTrackColor = ForgeMint,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = StudioSurface
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(srtTestTag)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun CompactQualityAndCaptionControls(
     selectedQuality: VideoQualityPreset,
     selectedCaptionStyle: CaptionStylePreset,
+    burnCaptionsEnabled: Boolean = false,
+    exportSrtEnabled: Boolean = true,
     onSelectQuality: (VideoQualityPreset) -> Unit,
-    onSelectCaptionStyle: (CaptionStylePreset) -> Unit
+    onSelectCaptionStyle: (CaptionStylePreset) -> Unit,
+    onToggleBurnCaptions: (Boolean) -> Unit = {},
+    onToggleExportSrt: (Boolean) -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BurnCaptionsAndSrtToggleSection(
+            burnCaptionsEnabled = burnCaptionsEnabled,
+            exportSrtEnabled = exportSrtEnabled,
+            onToggleBurnCaptions = onToggleBurnCaptions,
+            onToggleExportSrt = onToggleExportSrt,
+            burnTestTag = "studio_burn_captions_switch",
+            srtTestTag = "studio_export_srt_switch"
+        )
+
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Export Quality",
@@ -113,64 +241,66 @@ fun CompactQualityAndCaptionControls(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Caption Style Preset",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary
-                )
-                Text(
-                    text = selectedCaptionStyle.description,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ForgeCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CaptionStylePreset.entries.forEach { preset ->
-                    val selected = preset == selectedCaptionStyle
-                    val highlightCol = Color(preset.highlightColorArgb)
-                    Surface(
-                        onClick = { onSelectCaptionStyle(preset) },
-                        color = if (selected) highlightCol.copy(alpha = 0.15f) else StudioSurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) highlightCol.copy(alpha = 0.85f) else StudioOutline
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("studio_caption_${preset.storageKey}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (burnCaptionsEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Caption Style Preset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = selectedCaptionStyle.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ForgeCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CaptionStylePreset.entries.forEach { preset ->
+                        val selected = preset == selectedCaptionStyle
+                        val highlightCol = Color(preset.highlightColorArgb)
+                        Surface(
+                            onClick = { onSelectCaptionStyle(preset) },
+                            color = if (selected) highlightCol.copy(alpha = 0.15f) else StudioSurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) highlightCol.copy(alpha = 0.85f) else StudioOutline
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("studio_caption_${preset.storageKey}")
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(highlightCol)
-                                    .border(1.dp, Color(preset.textColorArgb), CircleShape)
-                            )
-                            Text(
-                                text = preset.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(highlightCol)
+                                        .border(1.dp, Color(preset.textColorArgb), CircleShape)
+                                )
+                                Text(
+                                    text = preset.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -183,8 +313,12 @@ fun CompactQualityAndCaptionControls(
 fun VideoQualityAndCaptionSettingsCard(
     selectedQuality: VideoQualityPreset,
     selectedCaptionStyle: CaptionStylePreset,
+    burnCaptionsEnabled: Boolean = false,
+    exportSrtEnabled: Boolean = true,
     onSelectQuality: (VideoQualityPreset) -> Unit,
-    onSelectCaptionStyle: (CaptionStylePreset) -> Unit
+    onSelectCaptionStyle: (CaptionStylePreset) -> Unit,
+    onToggleBurnCaptions: (Boolean) -> Unit = {},
+    onToggleExportSrt: (Boolean) -> Unit = {}
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = StudioSurface),
@@ -287,6 +421,15 @@ fun VideoQualityAndCaptionSettingsCard(
                 )
             }
 
+            BurnCaptionsAndSrtToggleSection(
+                burnCaptionsEnabled = burnCaptionsEnabled,
+                exportSrtEnabled = exportSrtEnabled,
+                onToggleBurnCaptions = onToggleBurnCaptions,
+                onToggleExportSrt = onToggleExportSrt,
+                burnTestTag = "settings_burn_captions_switch",
+                srtTestTag = "settings_export_srt_switch"
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -299,7 +442,7 @@ fun VideoQualityAndCaptionSettingsCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Caption Style Presets",
+                        text = if (burnCaptionsEnabled) "Caption Style Presets" else "Caption Style Presets (Burned Captions Off)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeCoral

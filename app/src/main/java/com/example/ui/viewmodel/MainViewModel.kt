@@ -815,7 +815,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             directScriptOverride = scriptDraft,
             ttsProviderOverride = snapshot.ttsProvider,
             videoBitrateOverride = snapshot.videoQuality.bitrateBps,
-            captionStyleOverride = snapshot.captionStyle
+            captionStyleOverride = snapshot.captionStyle,
+            burnCaptionsOverride = snapshot.burnCaptionsEnabled,
+            exportSrtOverride = snapshot.exportSrtFileEnabled
         )
         val baseSummary = DirectStoryboardParser.estimatePreviewSummary(scriptDraft)
         val summary = "$baseSummary • ${selectedRatio.shortLabel} • ${snapshot.videoQuality.shortLabel} • ${snapshot.ttsProvider.displayName}"
@@ -1147,6 +1149,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setCaptionStyle(preset: CaptionStylePreset) {
         viewModelScope.launch {
             settingsStore.setCaptionStyle(preset)
+        }
+    }
+
+    fun setBurnCaptionsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setBurnCaptionsEnabled(enabled)
+        }
+    }
+
+    fun setExportSrtFileEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setExportSrtFileEnabled(enabled)
         }
     }
 

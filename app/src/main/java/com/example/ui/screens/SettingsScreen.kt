@@ -777,8 +777,12 @@ fun SettingsScreen(
             VideoQualityAndCaptionSettingsCard(
                 selectedQuality = settings.videoQuality,
                 selectedCaptionStyle = settings.captionStyle,
+                burnCaptionsEnabled = settings.burnCaptionsEnabled,
+                exportSrtEnabled = settings.exportSrtFileEnabled,
                 onSelectQuality = { viewModel.setVideoQuality(it) },
-                onSelectCaptionStyle = { viewModel.setCaptionStyle(it) }
+                onSelectCaptionStyle = { viewModel.setCaptionStyle(it) },
+                onToggleBurnCaptions = { viewModel.setBurnCaptionsEnabled(it) },
+                onToggleExportSrt = { viewModel.setExportSrtFileEnabled(it) }
             )
 
             // 3B. SAFE 3D MODE & 3D DOCTOR

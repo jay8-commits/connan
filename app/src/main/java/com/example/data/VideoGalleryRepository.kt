@@ -21,6 +21,7 @@ class VideoGalleryRepository(private val context: Context) {
         const val ALBUM_SUBDIR = "ToonForgeTagalog"
         val RELATIVE_MOVIES_PATH = "${Environment.DIRECTORY_MOVIES}/$ALBUM_SUBDIR"
         val RELATIVE_PICTURES_PATH = "${Environment.DIRECTORY_PICTURES}/$ALBUM_SUBDIR"
+        val RELATIVE_DOWNLOADS_PATH = "${Environment.DIRECTORY_DOWNLOADS}/$ALBUM_SUBDIR"
 
         fun coverFileNameForVideo(videoDisplayName: String): String {
             val base = videoDisplayName
@@ -29,11 +30,72 @@ class VideoGalleryRepository(private val context: Context) {
                 .ifBlank { "ToonForge_cover" }
             return "${base}_cover.jpg"
         }
+
+        fun srtFileNameForVideo(videoDisplayName: String): String {
+            val base = videoDisplayName
+                .removeSuffix(".mp4")
+                .removeSuffix(".MP4")
+                .ifBlank { "ToonForge_subtitles" }
+            return "$base.srt"
+        }
     }
 
     fun getLocalCoverFile(videoDisplayName: String): File {
         val dir = File(context.filesDir, "video_covers")
         return File(dir, coverFileNameForVideo(videoDisplayName))
+    }
+
+    fun getLocalSrtFile(videoDisplayName: String): File {
+        val dir = File(context.filesDir, "video_subtitles")
+        return File(dir, srtFileNameForVideo(videoDisplayName))
+    }
+
+    suspend fun saveSrtSidecar(
+        srtContent: String,
+        videoDisplayName: String
+    ): Pair<File?, Uri?> = withContext(Dispatchers.IO) {
+        if (srtContent.isBlank()) return@withContext null to null
+        val srtName = srtFileNameForVideo(videoDisplayName)
+        val localFile = getLocalSrtFile(videoDisplayName)
+        val savedLocal = runCatching {
+            localFile.parentFile?.mkdirs()
+            localFile.writeText(srtContent, Charsets.UTF_8)
+            localFile
+        }.getOrNull()
+
+        val publicUri = runCatching {
+            val resolver = context.contentResolver
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, srtName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/x-subrip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE_DOWNLOADS_PATH)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(srtContent.toByteArray(Charsets.UTF_8))
+                    }
+                    resolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                        null,
+                        null
+                    )
+                }
+                uri
+            } else {
+                @Suppress("DEPRECATION")
+                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val targetDir = File(downloadsDir, ALBUM_SUBDIR).apply { mkdirs() }
+                val destFile = File(targetDir, srtName)
+                destFile.writeText(srtContent, Charsets.UTF_8)
+                Uri.fromFile(destFile)
+            }
+        }.getOrNull()
+
+        savedLocal to publicUri
     }
 
     suspend fun querySavedVideos(): List<SavedVideoItem> = withContext(Dispatchers.IO) {

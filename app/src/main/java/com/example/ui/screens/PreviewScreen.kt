@@ -67,16 +67,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.CaptionPillStyle
+import com.example.model.CaptionStylePreset
+import com.example.model.VideoAspectRatio
+import com.example.model.WordTiming
+import com.example.render.KaraokeCaptionRenderer
+import com.example.render.PreviewSceneSpan
 import com.example.render.PreviewTimelineHelper
 import com.example.render.Safe3dSupport
 import com.example.render.WebViewFrameRenderer
@@ -312,6 +326,10 @@ fun PreviewScreen(
                 return@Column
             }
 
+            val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
+            val isLandscapePreview = previewPlan.aspectRatioKey == VideoAspectRatio.LANDSCAPE_16_9.ratioKey
+            val stageBaseHeightDp = if (isLandscapePreview) 202.5f else 640f
+
             // Header bar with real vs estimated badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -335,7 +353,7 @@ fun PreviewScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "360×640 WebView • ${previewPlan.scenes.size} scenes • ${String.format(Locale.US, "%.1f", previewPlan.totalDurationSec)}s",
+                            text = "${previewPlan.aspectRatioKey} WebView • ${previewPlan.scenes.size} scenes • ${String.format(Locale.US, "%.1f", previewPlan.totalDurationSec)}s • ${if (settings.burnCaptionsEnabled) "Captions On" else "Clean (No Captions)"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -359,13 +377,13 @@ fun PreviewScreen(
                 }
             }
 
-            // 360x640 WebView Stage (scales proportionally only if device width < 360dp)
+            // WebView Stage (360x640 portrait or 360x202.5 landscape, scaled if device width < 360dp)
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
                 val scaleFactor = if (maxWidth < 360.dp) (maxWidth.value / 360f).coerceIn(0.6f, 1f) else 1f
-                val containerHeight = (640f * scaleFactor).dp
+                val containerHeight = (stageBaseHeightDp * scaleFactor).dp
 
                 Box(
                     modifier = Modifier
@@ -378,7 +396,7 @@ fun PreviewScreen(
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.5.dp, StudioOutlineSpecular.copy(alpha = 0.75f)),
                         modifier = Modifier
-                            .size(width = 360.dp, height = 640.dp)
+                            .size(width = 360.dp, height = stageBaseHeightDp.dp)
                             .graphicsLayer {
                                 scaleX = scaleFactor
                                 scaleY = scaleFactor
@@ -579,6 +597,23 @@ fun PreviewScreen(
                                     }
                                 }
                             }
+
+                            // WYSIWYG Live Caption Overlay (completely hidden when burnCaptionsEnabled == false)
+                            if (settings.burnCaptionsEnabled && pageLoaded && !rendererCrashed && activeScene != null) {
+                                PreviewBurnedCaptionOverlay(
+                                    scene = activeScene,
+                                    currentTimeSec = currentTimeSec,
+                                    captionStyle = settings.captionStyle,
+                                    isLandscape = isLandscapePreview,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = if (isLandscapePreview) 14.dp else 56.dp
+                                        )
+                                        .testTag("preview_burned_caption_overlay")
+                                )
+                            }
                         }
                     }
                 }
@@ -613,7 +648,6 @@ fun PreviewScreen(
             }
 
             // Playback + Seek Controls
-            val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurfaceElevated),
                 border = BorderStroke(1.dp, StudioOutline),
@@ -860,5 +894,99 @@ private fun EmptyPreviewCard(onOpenStudioTab: () -> Unit) {
                 Text("Go to Studio", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewBurnedCaptionOverlay(
+    scene: PreviewSceneSpan,
+    currentTimeSec: Double,
+    captionStyle: CaptionStylePreset,
+    isLandscape: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val words = remember(scene.sceneNumber, scene.narration, scene.wordTimings) {
+        val sanitized = KaraokeCaptionRenderer.sanitizeCaptionWordTimings(scene.wordTimings)
+        if (sanitized.isNotEmpty()) {
+            sanitized.map { it.copy(word = it.word.uppercase(Locale.US)) }
+        } else {
+            val tokens = KaraokeCaptionRenderer.extractCleanCaptionTokens(scene.narration)
+            val spanMs = (scene.durationSec * 1000.0).coerceAtLeast(250.0)
+            val stepMs = if (tokens.isEmpty()) spanMs else spanMs / tokens.size.toDouble()
+            val startMs = scene.startSec * 1000.0
+            tokens.mapIndexed { idx, token ->
+                WordTiming(
+                    word = token.uppercase(Locale.US),
+                    startMs = startMs + idx * stepMs,
+                    endMs = startMs + (idx + 1) * stepMs
+                )
+            }
+        }
+    }
+    if (words.isEmpty()) return
+
+    val currentMs = currentTimeSec * 1000.0
+    val activeIdx = words.indexOfFirst { currentMs >= it.startMs && currentMs <= it.endMs }
+        .let { if (it == -1) words.indexOfLast { w -> currentMs >= w.startMs }.coerceAtLeast(0) else it }
+    val chunkSize = 2
+    val startIdx = (activeIdx / chunkSize) * chunkSize
+    val endIdx = (startIdx + chunkSize).coerceAtMost(words.size)
+    val visible = words.subList(startIdx, endIdx)
+
+    val pillShape = RoundedCornerShape(
+        when (captionStyle.pillStyle) {
+            CaptionPillStyle.SOLID_DARK -> 10.dp
+            CaptionPillStyle.ACCENT_BORDER -> 8.dp
+            else -> 7.dp
+        }
+    )
+    val boxMod = if (captionStyle.pillStyle == CaptionPillStyle.NONE) {
+        modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+    } else {
+        modifier
+            .clip(pillShape)
+            .background(Color(captionStyle.pillFillArgb))
+            .border(
+                width = if (captionStyle.pillStyle == CaptionPillStyle.ACCENT_BORDER) 1.5.dp else 1.dp,
+                color = Color(captionStyle.pillBorderArgb),
+                shape = pillShape
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    }
+
+    val fontSp = (if (isLandscape) 12f else 15f) * captionStyle.fontSizeScale
+    Box(modifier = boxMod, contentAlignment = Alignment.Center) {
+        Text(
+            text = buildAnnotatedString {
+                visible.forEachIndexed { localIdx, wt ->
+                    if (localIdx > 0) append(" ")
+                    val globalIdx = startIdx + localIdx
+                    val isActive = globalIdx == activeIdx
+                    withStyle(
+                        SpanStyle(
+                            color = if (isActive) {
+                                Color(captionStyle.highlightColorArgb)
+                            } else {
+                                Color(captionStyle.textColorArgb)
+                            }
+                        )
+                    ) {
+                        append(wt.word)
+                    }
+                }
+            },
+            textAlign = TextAlign.Center,
+            style = TextStyle(
+                fontSize = fontSp.sp,
+                fontWeight = FontWeight.ExtraBold,
+                shadow = Shadow(
+                    color = Color(captionStyle.strokeColorArgb),
+                    offset = Offset(1.5f, 2f),
+                    blurRadius = 3f
+                )
+            ),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

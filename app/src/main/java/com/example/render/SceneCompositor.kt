@@ -22,6 +22,11 @@ object SceneCompositor {
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    fun shouldDrawBurnedInCaptions(
+        burnCaptionsEnabled: Boolean,
+        scenes: List<TimelineScene>
+    ): Boolean = burnCaptionsEnabled && scenes.isNotEmpty()
+
     fun drawFrame(
         canvas: Canvas,
         width: Float,
@@ -33,7 +38,8 @@ object SceneCompositor {
         productionMode: ProductionMode = ProductionMode.FULL_AI_STORY,
         customSprites: Map<ActorRole, Bitmap> = emptyMap(),
         externalClipFrameProvider: ((sceneIndex: Int, localTimeMs: Double) -> Bitmap?)? = null,
-        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK
+        captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
+        burnCaptionsEnabled: Boolean = true
     ) {
         if (scenes.isEmpty()) {
             canvas.drawColor(Color.parseColor("#0D0F17"))
@@ -319,16 +325,18 @@ object SceneCompositor {
             )
         }
 
-        // 8. Word-by-Word Kinetic Karaoke Captions (y=1520px)
-        WorldFxAndCaptionRenderer.drawKaraokeCaptions(
-            canvas = canvas,
-            w = width,
-            h = height,
-            style = style,
-            wordTimings = active.wordTimings,
-            fallbackNarration = active.scene.tagalogNarration,
-            currentMs = currentMs,
-            captionStyle = captionStyle
-        )
+        // 8. Word-by-Word Kinetic Karaoke Captions (y=1520px) — skipped when burned-in captions are off
+        if (burnCaptionsEnabled) {
+            WorldFxAndCaptionRenderer.drawKaraokeCaptions(
+                canvas = canvas,
+                w = width,
+                h = height,
+                style = style,
+                wordTimings = active.wordTimings,
+                fallbackNarration = active.scene.tagalogNarration,
+                currentMs = currentMs,
+                captionStyle = captionStyle
+            )
+        }
     }
 }

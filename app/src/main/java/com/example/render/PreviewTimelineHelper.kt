@@ -7,6 +7,7 @@ import com.example.model.SceneScript
 import com.example.model.StoryNiche
 import com.example.model.TimelineScene
 import com.example.model.VideoAspectRatio
+import com.example.model.WordTiming
 import com.example.service.RenderCheckpoint
 import com.example.service.VideoGenerationService
 import kotlin.math.round
@@ -17,7 +18,8 @@ data class PreviewSceneSpan(
     val narration: String,
     val startSec: Double,
     val endSec: Double,
-    val durationSec: Double
+    val durationSec: Double,
+    val wordTimings: List<WordTiming> = emptyList()
 )
 
 data class PreviewTimelinePlan(
@@ -132,13 +134,17 @@ object PreviewTimelineHelper {
             val start = cursor
             val end = start + dur
             cursor = end
+            val timings = renderedPreviewScenes.getOrNull(idx)?.wordTimings
+                ?.takeIf { it.isNotEmpty() }
+                ?: checkpoint?.sceneWordTimings?.getOrNull(idx).orEmpty()
             PreviewSceneSpan(
                 sceneNumber = idx + 1,
                 speaker = sc.speaker.ifBlank { "narrator" },
                 narration = sc.tagalogNarration,
                 startSec = start,
                 endSec = end,
-                durationSec = dur
+                durationSec = dur,
+                wordTimings = timings
             )
         }
         val totalDurationSec = cursor.coerceAtLeast(0.5)

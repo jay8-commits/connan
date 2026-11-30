@@ -67,6 +67,8 @@ class SettingsDataStore(private val context: Context) {
         val SCENE_TRANSITION_SWOOSH_ENABLED = booleanPreferencesKey("scene_transition_swoosh_enabled")
         val DARK_AMBIENCE_BED_ENABLED = booleanPreferencesKey("dark_ambience_bed_enabled")
         val VOICE_PITCH_SEMITONES = floatPreferencesKey("voice_pitch_semitones")
+        val BURN_CAPTIONS_ENABLED = booleanPreferencesKey("burn_captions_enabled")
+        val EXPORT_SRT_FILE_ENABLED = booleanPreferencesKey("export_srt_file_enabled")
     }
 
     private fun cleanCredential(raw: String?): String =
@@ -113,7 +115,9 @@ class SettingsDataStore(private val context: Context) {
                         ).coerceIn(
                         AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
                         AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
-                    )
+                    ),
+                    burnCaptionsEnabled = prefs[Keys.BURN_CAPTIONS_ENABLED] ?: false,
+                    exportSrtFileEnabled = prefs[Keys.EXPORT_SRT_FILE_ENABLED] ?: true
                 )
             }.getOrElse { StudioSettings() }
         }
@@ -326,6 +330,18 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setCaptionStyle(captionStyle: CaptionStylePreset) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.CAPTION_STYLE] = captionStyle.storageKey
+        }
+    }
+
+    suspend fun setBurnCaptionsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.BURN_CAPTIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setExportSrtFileEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EXPORT_SRT_FILE_ENABLED] = enabled
         }
     }
 

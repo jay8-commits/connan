@@ -343,8 +343,12 @@ fun StudioScreen(
                     CompactQualityAndCaptionControls(
                         selectedQuality = settings.videoQuality,
                         selectedCaptionStyle = settings.captionStyle,
+                        burnCaptionsEnabled = settings.burnCaptionsEnabled,
+                        exportSrtEnabled = settings.exportSrtFileEnabled,
                         onSelectQuality = { viewModel.setVideoQuality(it) },
-                        onSelectCaptionStyle = { viewModel.setCaptionStyle(it) }
+                        onSelectCaptionStyle = { viewModel.setCaptionStyle(it) },
+                        onToggleBurnCaptions = { viewModel.setBurnCaptionsEnabled(it) },
+                        onToggleExportSrt = { viewModel.setExportSrtFileEnabled(it) }
                     )
 
                     if (settings.ttsProvider == TtsProviderType.ELEVEN_LABS) {

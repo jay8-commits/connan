@@ -66,6 +66,12 @@ class DeterministicVideoExporter(
         const val MASTER_AUDIO_CHANNELS = 2
         const val MASTER_AUDIO_BITRATE = 192_000
 
+        fun shouldDrawCustomFrameCaptions(
+            overlayCaptionsOnCustomFrames: Boolean,
+            burnCaptionsEnabled: Boolean,
+            hasScenes: Boolean
+        ): Boolean = overlayCaptionsOnCustomFrames && burnCaptionsEnabled && hasScenes
+
         /**
          * Immediately cleans temporary frame PNG buffers, `frames/` directories, temporary
          * `render_*.mp4` files, `toonforge_work_*` directories, and stale/consumed
@@ -144,7 +150,8 @@ class DeterministicVideoExporter(
         audioPcmFile: File? = null,
         preMuxedM4aFile: File? = null,
         audioSampleRate: Int = AUDIO_SAMPLE_RATE,
-        audioChannels: Int = AUDIO_CHANNELS
+        audioChannels: Int = AUDIO_CHANNELS,
+        burnCaptionsEnabled: Boolean = true
     ): ExportResult = withContext(Dispatchers.Default) {
         val totalFrames = ceil((totalDurationMs / 1000.0) * VIDEO_FPS).toInt().coerceAtLeast(30)
         val segmentStorageDir = checkpointDir ?: tempCacheDir
@@ -222,6 +229,7 @@ class DeterministicVideoExporter(
                         sceneStartMs = sceneStartMs,
                         sceneEndMs = sceneEndMs,
                         captionStyle = captionStyle,
+                        burnCaptionsEnabled = burnCaptionsEnabled,
                         isWebGlScene = isWebGlScene,
                         onThermalCheck = onThermalCheck
                     )
@@ -355,6 +363,7 @@ class DeterministicVideoExporter(
         sceneStartMs: List<Double>,
         sceneEndMs: List<Double>,
         captionStyle: CaptionStylePreset,
+        burnCaptionsEnabled: Boolean,
         isWebGlScene: Boolean,
         onThermalCheck: (suspend (framesProcessedInRun: Int) -> Unit)?
     ): Bitmap? {
@@ -520,9 +529,15 @@ class DeterministicVideoExporter(
                                     externalClipFrameProvider = externalClipFrameSource?.let { source ->
                                         { sceneIdx, localMs -> source.getFrameBitmap(sceneIdx, localMs) }
                                     },
-                                    captionStyle = captionStyle
+                                    captionStyle = captionStyle,
+                                    burnCaptionsEnabled = burnCaptionsEnabled
                                 )
-                            } else if (overlayCaptionsOnCustomFrames && scenes.isNotEmpty()) {
+                            } else if (shouldDrawCustomFrameCaptions(
+                                    overlayCaptionsOnCustomFrames = overlayCaptionsOnCustomFrames,
+                                    burnCaptionsEnabled = burnCaptionsEnabled,
+                                    hasScenes = scenes.isNotEmpty()
+                                )
+                            ) {
                                 val activeScene = scenes.lastOrNull { currentMs >= it.startMs } ?: scenes.first()
                                 WorldFxAndCaptionRenderer.drawKaraokeCaptions(
                                     canvas = frameCanvas,
