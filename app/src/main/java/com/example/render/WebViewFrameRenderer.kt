@@ -112,10 +112,6 @@ class WebViewFrameRenderer private constructor(
         private const val TAG = "WebViewFrameRenderer"
         const val ASSET_BASE_URL = "file:///android_asset/"
         private const val THREE_JS_SCRIPT_TAG = "<script src=\"three.min.js\"></script>"
-
-        // TODO: Bundle the Three.js r128 non-module GLTFLoader script:
-        // Download three@0.128.0/examples/js/loaders/GLTFLoader.js and save it to:
-        // app/src/main/assets/GLTFLoader.js
         private const val GLTF_LOADER_SCRIPT_TAG = "<script src=\"GLTFLoader.js\"></script>"
         private val THREE_SCRIPT_TAG_REGEX = Regex(
             """<script\b[^>]*\bsrc\s*=\s*["'][^"']*three\.min\.js[^"']*["'][^>]*>\s*</script>""",

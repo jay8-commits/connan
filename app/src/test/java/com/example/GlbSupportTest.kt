@@ -361,4 +361,31 @@ class GlbSupportTest {
         assertEquals(0, asyncTrueChecks)
         assertEquals(1, fallbackCalls)
     }
+
+    // ---- 6. Bundled GLTFLoader.js asset verification ----
+
+    @Test
+    fun bundledGltfLoaderAsset_isPresentNonModuleAndAttachesToThreeGlobal() {
+        val candidates = listOf(
+            File("src/main/assets/GLTFLoader.js"),
+            File("app/src/main/assets/GLTFLoader.js")
+        )
+        val loaderFile = candidates.firstOrNull { it.isFile }
+        assertTrue("Expected app/src/main/assets/GLTFLoader.js to exist", loaderFile != null)
+
+        val js = loaderFile!!.readText(Charsets.UTF_8)
+        assertTrue("GLTFLoader.js must attach THREE.GLTFLoader", js.contains("THREE.GLTFLoader = GLTFLoader"))
+        assertFalse(
+            "GLTFLoader.js must not use ES module import statements",
+            Regex("""(?m)^\s*import\s+""").containsMatchIn(js)
+        )
+        assertFalse(
+            "GLTFLoader.js must not use ES module export statements",
+            Regex("""(?m)^\s*export\s+""").containsMatchIn(js)
+        )
+        assertFalse(
+            "GLTFLoader.js must remain compatible with Three.js r128 (no Quaternion.normalizeFlat)",
+            js.contains("normalizeFlat")
+        )
+    }
 }
