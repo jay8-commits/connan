@@ -62,10 +62,12 @@ object SfxTimelineMixer {
 
     const val SAMPLE_RATE = 44100
     const val SCENE_SFX_GAIN_DB = -11.0
+    const val SUB_BASS_IMPACT_GAIN_DB = -12.0
     const val DARK_AMBIENCE_BED_DB = -26.0
     const val DARK_AMBIENCE_FADE_SEC = 1.0
 
     val SCENE_SFX_TARGET_PEAK: Float = 10.0.pow(SCENE_SFX_GAIN_DB / 20.0).toFloat() // ~0.2818
+    val SUB_BASS_IMPACT_TARGET_PEAK: Float = 10.0.pow(SUB_BASS_IMPACT_GAIN_DB / 20.0).toFloat() // ~0.2512
     val DARK_AMBIENCE_TARGET_PEAK: Float = 10.0.pow(DARK_AMBIENCE_BED_DB / 20.0).toFloat() // ~0.0501
 
     private val DARK_HORROR_CUE_TAGS = setOf(
@@ -382,17 +384,25 @@ object SfxTimelineMixer {
         normalizedCache: MutableMap<String, FloatArray> = HashMap()
     ): FloatArray {
         val normalizedTag = SfxAssetRepository.normalizeCueName(ev.cueTag)
+        val isSubBassImpact = normalizedTag == ProceduralSfxCue.SUB_BASS_IMPACT.name ||
+            ev.cue == ProceduralSfxCue.SUB_BASS_IMPACT
+        val targetPeak = if (isSubBassImpact) {
+            minOf(SCENE_SFX_TARGET_PEAK, SUB_BASS_IMPACT_TARGET_PEAK)
+        } else {
+            SCENE_SFX_TARGET_PEAK
+        }
+        val cacheKey = if (isSubBassImpact) "$normalizedTag#sub12" else normalizedTag
         val custom = resolvedSfxPcmByTag[normalizedTag]?.takeIf { it.isNotEmpty() }
             ?: resolvedSfxPcmByTag[ev.cue.name]?.takeIf { it.isNotEmpty() }
         return if (custom != null) {
-            normalizedCache.getOrPut(normalizedTag) {
+            normalizedCache.getOrPut(cacheKey) {
                 val deClicked = AudioDeClickProcessor.removeDcAndApplyCosineFades(
                     samples = custom,
                     sampleRate = sampleRate,
                     fadeInMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS,
                     fadeOutMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
                 )
-                normalizePeakToTargetGain(deClicked, SCENE_SFX_TARGET_PEAK)
+                normalizePeakToTargetGain(deClicked, targetPeak)
             }
         } else {
             val synth = synthesizeCueByTag(normalizedTag, sampleRate = sampleRate, seed = ev.seed)
@@ -402,7 +412,7 @@ object SfxTimelineMixer {
                 fadeInMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS,
                 fadeOutMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
             )
-            normalizePeakToTargetGain(deClicked, SCENE_SFX_TARGET_PEAK)
+            normalizePeakToTargetGain(deClicked, targetPeak)
         }
     }
 

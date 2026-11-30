@@ -71,16 +71,17 @@ class BiquadFilter(
     }
 
     companion object {
-        private val BUTTERWORTH_Q = 1.0 / sqrt(2.0)
+        val BUTTERWORTH_Q = 1.0 / sqrt(2.0)
 
         fun butterworthHighPass(
             sampleRate: Int = 48000,
-            cutoffHz: Double = 80.0
+            cutoffHz: Double = 80.0,
+            q: Double = BUTTERWORTH_Q
         ): BiquadFilter {
             val w0 = (2.0 * PI * cutoffHz) / sampleRate.coerceAtLeast(8000).toDouble()
             val cosW0 = cos(w0)
             val sinW0 = sin(w0)
-            val alpha = sinW0 / (2.0 * BUTTERWORTH_Q)
+            val alpha = sinW0 / (2.0 * q.coerceAtLeast(0.1))
 
             val b0 = (1.0 + cosW0) * 0.5
             val b1 = -(1.0 + cosW0)
@@ -152,23 +153,55 @@ class VocalMasteringChain(sampleRate: Int = 48000) {
 }
 
 /**
+ * Stereo 2nd-order Butterworth high-pass filter (default 45 Hz, Q = 0.707) for the mixed BGM + SFX bus.
+ */
+class StereoBusHighPassFilter(
+    sampleRate: Int = 48000,
+    cutoffHz: Double = 45.0,
+    q: Double = BiquadFilter.BUTTERWORTH_Q
+) {
+    val left: BiquadFilter = BiquadFilter.butterworthHighPass(sampleRate = sampleRate, cutoffHz = cutoffHz, q = q)
+    val right: BiquadFilter = BiquadFilter.butterworthHighPass(sampleRate = sampleRate, cutoffHz = cutoffHz, q = q)
+
+    fun processInPlace(
+        leftBuffer: FloatArray,
+        rightBuffer: FloatArray,
+        offset: Int = 0,
+        length: Int = minOf(leftBuffer.size, rightBuffer.size) - offset
+    ) {
+        left.processInPlace(leftBuffer, offset, length)
+        right.processInPlace(rightBuffer, offset, length)
+    }
+
+    fun reset() {
+        left.reset()
+        right.reset()
+    }
+}
+
+/**
  * Streaming RMS auto-ducker for BGM based on sliding vocal RMS power.
- * Smoothly ducks BGM down to [duckedGain] during speech and releases to [pauseGain] during pauses.
+ * Smoothly ducks BGM down to [duckedGain] during speech, holds ducking across inter-scene gaps
+ * shorter than [holdTimeMs] (1.2s default), and releases slowly with [releaseTimeMs] (750ms default).
  */
 class RmsAutoDucker(
     sampleRate: Int = 48000,
     private val duckedGain: Float = AudioPcmStitcher.BGM_DUCKED_LEVEL,
     private val pauseGain: Float = AudioPcmStitcher.BGM_PAUSE_LEVEL,
     private val thresholdRms: Float = 0.015f,
-    private val fullDuckRms: Float = 0.065f
+    private val fullDuckRms: Float = 0.065f,
+    releaseTimeMs: Double = DEFAULT_RELEASE_MS,
+    holdTimeMs: Double = DEFAULT_HOLD_MS
 ) {
     private val rmsWindowSamples = ((sampleRate * 0.025).toInt()).coerceAtLeast(16)
     private val ringSq = DoubleArray(rmsWindowSamples)
     private var ringIdx = 0
     private var runningSqSum = 0.0
 
-    private val attackCoeff = (1.0 - exp(-1.0 / (sampleRate * 0.012))).toFloat()
-    private val releaseCoeff = (1.0 - exp(-1.0 / (sampleRate * 0.220))).toFloat()
+    private val attackCoeff = (1.0 - exp(-1.0 / (sampleRate * (DEFAULT_ATTACK_MS / 1000.0)))).toFloat()
+    private val releaseCoeff = (1.0 - exp(-1.0 / (sampleRate * (releaseTimeMs.coerceAtLeast(50.0) / 1000.0)))).toFloat()
+    private val holdSamples = ((sampleRate * (holdTimeMs.coerceAtLeast(0.0) / 1000.0)).roundToInt()).coerceAtLeast(0)
+    private var holdCounter = 0
     private var duckEnvelope = 0f
 
     fun currentRms(): Float = sqrt((runningSqSum / rmsWindowSamples.toDouble()).coerceAtLeast(0.0)).toFloat()
@@ -185,9 +218,25 @@ class RmsAutoDucker(
         val rms = currentRms()
         val targetDuck = ((rms - thresholdRms) / (fullDuckRms - thresholdRms).coerceAtLeast(1e-5f))
             .coerceIn(0f, 1f)
-        val coeff = if (targetDuck > duckEnvelope) attackCoeff else releaseCoeff
-        duckEnvelope += (targetDuck - duckEnvelope) * coeff
+
+        if (targetDuck > 0.05f) {
+            holdCounter = holdSamples
+        }
+
+        if (targetDuck > duckEnvelope) {
+            duckEnvelope += (targetDuck - duckEnvelope) * attackCoeff
+        } else if (holdCounter > 0) {
+            holdCounter--
+        } else {
+            duckEnvelope += (targetDuck - duckEnvelope) * releaseCoeff
+        }
         return pauseGain - (pauseGain - duckedGain) * duckEnvelope
+    }
+
+    companion object {
+        const val DEFAULT_ATTACK_MS = 12.0
+        const val DEFAULT_RELEASE_MS = 750.0
+        const val DEFAULT_HOLD_MS = 1200.0
     }
 }
 
@@ -229,7 +278,7 @@ object SoftKneeLimiter {
  */
 object AudioDeClickProcessor {
     const val SCENE_DECLICK_FADE_MS = 12.0
-    const val SFX_DECLICK_FADE_MS = 12.0
+    const val SFX_DECLICK_FADE_MS = 35.0
     const val MASTER_FADE_IN_MS = 15.0
     const val MASTER_FADE_OUT_MS = 25.0
 

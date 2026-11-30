@@ -79,7 +79,8 @@ internal object Audio48kStereoMaster {
         sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
-        silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS
+        silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS,
+        targetSceneDurationsSec: List<Double>? = null
     ): MasteredStereoAudioTimeline {
         val baos = ByteArrayOutputStream()
         val summary = masterToStream(
@@ -97,7 +98,8 @@ internal object Audio48kStereoMaster {
             sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
             darkAmbienceBedEnabled = darkAmbienceBedEnabled,
             voicePitchSemitones = voicePitchSemitones,
-            silenceTailMs = silenceTailMs
+            silenceTailMs = silenceTailMs,
+            targetSceneDurationsSec = targetSceneDurationsSec
         )
         return MasteredStereoAudioTimeline(
             pcm48000StereoBytes = baos.toByteArray(),
@@ -120,7 +122,8 @@ internal object Audio48kStereoMaster {
         sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
-        silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS
+        silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS,
+        targetSceneDurationsSec: List<Double>? = null
     ): MasteredStereoAudioSummary {
         val sampleRate = AudioPcmStitcher.MASTER_SAMPLE_RATE
         val channels = AudioPcmStitcher.MASTER_CHANNELS
@@ -145,6 +148,7 @@ internal object Audio48kStereoMaster {
         val ends = ArrayList<Double>(decodedPcmPerScene.size)
         val globalTimings = ArrayList<List<WordTiming>>(decodedPcmPerScene.size)
 
+        var cumulativeFrames = 0L
         var cumulativeOffsetMs = 0.0
         var contentFrames = 0L
 
@@ -155,7 +159,7 @@ internal object Audio48kStereoMaster {
                 samples = mono48k,
                 sampleRate = sampleRate
             )
-            val pitchShifted48k = SonicPitchShifter.shiftPitchMono(
+            val pitchShiftedRaw = SonicPitchShifter.shiftPitchMono(
                 samples = mono48k,
                 sampleRate = sampleRate,
                 semitones = clampedPitch
@@ -165,31 +169,54 @@ internal object Audio48kStereoMaster {
                 durationMs = AudioDeClickProcessor.SCENE_DECLICK_FADE_MS
             )
             AudioDeClickProcessor.applyCosineFadesInPlace(
-                samples = pitchShifted48k,
+                samples = pitchShiftedRaw,
                 fadeInSamples = declickSamples,
                 fadeOutSamples = declickSamples
             )
-            val speechDurMs = (pitchShifted48k.size.toDouble() / sampleRate.toDouble()) * 1000.0
 
+            val explicitDurSec = targetSceneDurationsSec?.getOrNull(i)?.takeIf { it > 0.0 }
             val trailingSilenceMs = if (i < decodedPcmPerScene.lastIndex) {
                 pausePlan.transitionPausesMs.getOrElse(i) { 0.0 }
             } else {
                 maxOf(pausePlan.outroHoldMs, loopTailPaddingMs.coerceAtLeast(0.0))
             }
-            val silenceFrames = ((trailingSilenceMs / 1000.0) * sampleRate).roundToInt().coerceAtLeast(0)
+            val defaultSilenceFrames = ((trailingSilenceMs / 1000.0) * sampleRate).roundToInt().coerceAtLeast(0)
+            val targetSceneFrames = if (explicitDurSec != null) {
+                Math.round(explicitDurSec * sampleRate.toDouble()).toInt().coerceAtLeast(0)
+            } else {
+                val sceneDurSec = (pitchShiftedRaw.size + defaultSilenceFrames).toDouble() / sampleRate.toDouble()
+                Math.round(sceneDurSec * sampleRate.toDouble()).toInt().coerceAtLeast(0)
+            }
+
+            // Pad or trim scene speech buffer so total scene frames = exact Math.round(sceneDurationSec * 48000)
+            val pitchShifted48k = if (pitchShiftedRaw.size > targetSceneFrames) {
+                alignSceneSamplesToExactDurationFrames(
+                    samples = pitchShiftedRaw,
+                    sceneDurationSec = targetSceneFrames.toDouble() / sampleRate.toDouble(),
+                    sampleRate = sampleRate
+                )
+            } else {
+                pitchShiftedRaw
+            }
+            val silenceFrames = (targetSceneFrames - pitchShifted48k.size).coerceAtLeast(0)
+            val speechDurMs = (pitchShifted48k.size.toDouble() / sampleRate.toDouble()) * 1000.0
             val actualTrailingSilenceMs = (silenceFrames.toDouble() / sampleRate.toDouble()) * 1000.0
 
-            starts.add(cumulativeOffsetMs)
-            val sceneEndMs = cumulativeOffsetMs + speechDurMs + actualTrailingSilenceMs
-            ends.add(sceneEndMs)
+            val sceneStartFrame = cumulativeFrames
+            val sceneEndFrame = cumulativeFrames + targetSceneFrames.toLong()
+            val sceneStartMsExact = (sceneStartFrame.toDouble() / sampleRate.toDouble()) * 1000.0
+            val sceneEndMsExact = (sceneEndFrame.toDouble() / sampleRate.toDouble()) * 1000.0
+
+            starts.add(sceneStartMsExact)
+            ends.add(sceneEndMsExact)
 
             val rawTimings = localTimingsPerScene.getOrNull(i).orEmpty()
             val shiftedTimings = if (rawTimings.isNotEmpty()) {
                 rawTimings.map { wt ->
                     WordTiming(
                         word = wt.word,
-                        startMs = (cumulativeOffsetMs + wt.startMs).coerceIn(cumulativeOffsetMs, cumulativeOffsetMs + speechDurMs),
-                        endMs = (cumulativeOffsetMs + wt.endMs).coerceIn(cumulativeOffsetMs, cumulativeOffsetMs + speechDurMs)
+                        startMs = (sceneStartMsExact + wt.startMs).coerceIn(sceneStartMsExact, sceneStartMsExact + speechDurMs),
+                        endMs = (sceneStartMsExact + wt.endMs).coerceIn(sceneStartMsExact, sceneStartMsExact + speechDurMs)
                     )
                 }
             } else {
@@ -199,7 +226,7 @@ internal object Audio48kStereoMaster {
                     emptyList()
                 } else {
                     val totalChars = words.sumOf { it.length.coerceAtLeast(1) }.toDouble()
-                    var cursor = cumulativeOffsetMs + 50.0
+                    var cursor = sceneStartMsExact + 50.0
                     val usable = (speechDurMs - 100.0).coerceAtLeast(100.0)
                     words.map { w ->
                         val dur = usable * (w.length.coerceAtLeast(1) / totalChars)
@@ -219,8 +246,9 @@ internal object Audio48kStereoMaster {
                     actualTrailingSilenceMs = actualTrailingSilenceMs
                 )
             )
-            contentFrames += pitchShifted48k.size.toLong() + silenceFrames.toLong()
-            cumulativeOffsetMs = sceneEndMs
+            cumulativeFrames = sceneEndFrame
+            contentFrames = cumulativeFrames
+            cumulativeOffsetMs = sceneEndMsExact
         }
 
         val silenceTailFrames = ((silenceTailMs.coerceAtLeast(0.0) / 1000.0) * sampleRate).roundToInt().coerceAtLeast(0)
@@ -280,10 +308,15 @@ internal object Audio48kStereoMaster {
         // 4. Streaming DSP & block-by-block stereo mix (4096-frame bounded memory)
         val vocalChain = VocalMasteringChain(sampleRate = sampleRate)
         val ducker = RmsAutoDucker(sampleRate = sampleRate)
+        val bgmSfxBusHpf = StereoBusHighPassFilter(
+            sampleRate = sampleRate,
+            cutoffHz = 45.0,
+            q = BiquadFilter.BUTTERWORTH_Q
+        )
 
         val vocalBlock = FloatArray(BLOCK_FRAMES)
-        val leftBlock = FloatArray(BLOCK_FRAMES)
-        val rightBlock = FloatArray(BLOCK_FRAMES)
+        val bgmSfxLeftBlock = FloatArray(BLOCK_FRAMES)
+        val bgmSfxRightBlock = FloatArray(BLOCK_FRAMES)
         val outBytesBlock = ByteArray(BLOCK_FRAMES * channels * 2)
 
         var cursorSceneIdx = 0
@@ -293,7 +326,10 @@ internal object Audio48kStereoMaster {
 
         val bgmFadeFrames = (0.35 * sampleRate).roundToInt().coerceAtLeast(1)
         val ambienceFadeFrames = (SfxTimelineMixer.DARK_AMBIENCE_FADE_SEC * sampleRate).roundToInt().coerceAtLeast(1)
-        val sfxOutFadeFrames = (0.015 * sampleRate).roundToInt().coerceAtLeast(1)
+        val sfxOutFadeFrames = AudioDeClickProcessor.fadeSamplesForMs(
+            sampleRate = sampleRate,
+            durationMs = AudioDeClickProcessor.SFX_DECLICK_FADE_MS
+        ).coerceAtLeast(1)
         val ambienceStereoOffset = (0.012 * sampleRate).roundToInt()
         val masterFadeInFrames = AudioDeClickProcessor.fadeSamplesForMs(
             sampleRate = sampleRate,
@@ -346,14 +382,14 @@ internal object Audio48kStereoMaster {
             // 4b. Apply Butterworth 80 Hz HPF + 3 kHz (+2.5 dB) Biquad vocal EQ
             vocalChain.processInPlace(vocalBlock, 0, chunkFrames)
 
-            // 4c. Mix vocal + RMS-ducked BGM + dark ambience into stereo L/R
+            // 4c. Render RMS-ducked BGM + dark ambience onto dedicated SFX+BGM bus
             for (k in 0 until chunkFrames) {
                 val gFrame = globalFrame + k
                 val v = vocalBlock[k]
-                var l = v
-                var r = v
-
                 val bgmGain = ducker.stepAndComputeBgmGain(v)
+                var busL = 0f
+                var busR = 0f
+
                 if (hasMixLayers) {
                     val distToEnd = (contentFrames - 1L - gFrame).coerceAtLeast(0L)
                     val bgmEdgeFade = when {
@@ -365,13 +401,13 @@ internal object Audio48kStereoMaster {
                     if (customBgm48k != null && customBgm48k.isNotEmpty()) {
                         val idxL = (gFrame % customBgm48k.size.toLong()).toInt()
                         val bgmSample = customBgm48k[idxL] * bgmGain * bgmEdgeFade
-                        l += bgmSample
-                        r += bgmSample
+                        busL += bgmSample
+                        busR += bgmSample
                     } else if (darkAmbienceLoop48k.isEmpty()) {
                         // Warm stereo lo-fi pad
                         val (padL, padR) = sampleLoFiStereoPad(gFrame, sampleRate)
-                        l += padL * bgmGain * bgmEdgeFade
-                        r += padR * bgmGain * bgmEdgeFade
+                        busL += padL * bgmGain * bgmEdgeFade
+                        busR += padR * bgmGain * bgmEdgeFade
                     }
 
                     if (darkAmbienceLoop48k.isNotEmpty()) {
@@ -385,16 +421,16 @@ internal object Audio48kStereoMaster {
                         val len = darkAmbienceLoop48k.size
                         val idxL = (gFrame % len.toLong()).toInt()
                         val idxR = ((gFrame + ambienceStereoOffset) % len.toLong()).toInt()
-                        l += darkAmbienceLoop48k[idxL] * ambEnv
-                        r += darkAmbienceLoop48k[idxR] * ambEnv
+                        busL += darkAmbienceLoop48k[idxL] * ambEnv
+                        busR += darkAmbienceLoop48k[idxR] * ambEnv
                     }
                 }
 
-                leftBlock[k] = l
-                rightBlock[k] = r
+                bgmSfxLeftBlock[k] = busL
+                bgmSfxRightBlock[k] = busR
             }
 
-            // 4d. Mix overlapping 48 kHz SFX events into the chunk
+            // 4d. Mix overlapping 48 kHz SFX events onto the SFX+BGM bus & strip sub-45 Hz thumps
             for (span in sfxSpans48k) {
                 if (span.endFrame <= globalFrame || span.startFrame >= chunkEndFrame) continue
                 val overlapStart = maxOf(globalFrame, span.startFrame)
@@ -408,13 +444,16 @@ internal object Audio48kStereoMaster {
                         distToContentEnd.toFloat() / sfxOutFadeFrames.toFloat()
                     } else 1f
                     val sfxSample = span.samples[sfxIdx] * tailClamp
-                    leftBlock[localIdx] += sfxSample
-                    rightBlock[localIdx] += sfxSample
+                    bgmSfxLeftBlock[localIdx] += sfxSample
+                    bgmSfxRightBlock[localIdx] += sfxSample
                     gf++
                 }
             }
+            if (hasMixLayers) {
+                bgmSfxBusHpf.processInPlace(bgmSfxLeftBlock, bgmSfxRightBlock, 0, chunkFrames)
+            }
 
-            // 4e. Apply master 15ms start / 25ms end half-cosine fades, -1.0 dBFS limiter & write 16-bit LE stereo PCM
+            // 4e. Sum vocal + filtered SFX/BGM bus, apply master 15ms/25ms fades, -1.0 dBFS limiter & pack PCM16
             val byteBuf = ByteBuffer.wrap(outBytesBlock, 0, chunkFrames * channels * 2)
                 .order(ByteOrder.LITTLE_ENDIAN)
             for (k in 0 until chunkFrames) {
@@ -427,8 +466,8 @@ internal object Audio48kStereoMaster {
                 if (masterFadeOutFrames > 0 && distToContentEnd < masterFadeOutFrames) {
                     masterEnv *= AudioDeClickProcessor.cosineFadeOutGain(distToContentEnd.toInt(), masterFadeOutFrames)
                 }
-                val l = leftBlock[k] * masterEnv
-                val r = rightBlock[k] * masterEnv
+                val l = (vocalBlock[k] + bgmSfxLeftBlock[k]) * masterEnv
+                val r = (vocalBlock[k] + bgmSfxRightBlock[k]) * masterEnv
                 val gain = SoftKneeLimiter.computeStereoLinkedGain(l, r)
                 val limitedL = (l * gain).coerceIn(-SoftKneeLimiter.CEILING_LINEAR, SoftKneeLimiter.CEILING_LINEAR)
                 val limitedR = (r * gain).coerceIn(-SoftKneeLimiter.CEILING_LINEAR, SoftKneeLimiter.CEILING_LINEAR)
@@ -465,6 +504,32 @@ internal object Audio48kStereoMaster {
             sceneEndMs = ends,
             sceneWordTimings = globalTimings
         )
+    }
+
+    internal fun alignSceneSamplesToExactDurationFrames(
+        samples: FloatArray,
+        sceneDurationSec: Double,
+        sampleRate: Int = AudioPcmStitcher.MASTER_SAMPLE_RATE
+    ): FloatArray {
+        val targetFrames = Math.round(sceneDurationSec.coerceAtLeast(0.0) * sampleRate.toDouble())
+            .toInt()
+            .coerceAtLeast(0)
+        if (targetFrames == 0) return FloatArray(0)
+        if (samples.size == targetFrames) return samples.copyOf()
+        val out = FloatArray(targetFrames)
+        val copyLen = minOf(samples.size, targetFrames)
+        System.arraycopy(samples, 0, out, 0, copyLen)
+        if (samples.size > targetFrames) {
+            val fadeFrames = minOf(
+                AudioDeClickProcessor.fadeSamplesForMs(sampleRate, AudioDeClickProcessor.SCENE_DECLICK_FADE_MS),
+                targetFrames
+            )
+            for (d in 0 until fadeFrames) {
+                val idx = targetFrames - 1 - d
+                out[idx] *= AudioDeClickProcessor.cosineFadeOutGain(d, fadeFrames)
+            }
+        }
+        return out
     }
 
     internal fun pcm44100MonoBytesToFloat48k(pcm44100MonoBytes: ByteArray): FloatArray {

@@ -411,7 +411,8 @@ object AudioPcmStitcher {
         sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
-        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS
+        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS,
+        targetSceneDurationsSec: List<Double>? = null
     ): MasteredStereoAudioTimeline = Audio48kStereoMaster.masterToBytes(
         decodedPcmPerScene = decodedPcmPerScene,
         localTimingsPerScene = localTimingsPerScene,
@@ -426,7 +427,8 @@ object AudioPcmStitcher {
         sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
         darkAmbienceBedEnabled = darkAmbienceBedEnabled,
         voicePitchSemitones = voicePitchSemitones,
-        silenceTailMs = silenceTailMs
+        silenceTailMs = silenceTailMs,
+        targetSceneDurationsSec = targetSceneDurationsSec
     )
 
     fun masterScenesTo48kStereoPcmStream(
@@ -444,7 +446,8 @@ object AudioPcmStitcher {
         sceneTransitionSwooshEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
-        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS
+        silenceTailMs: Double = MASTER_SILENCE_TAIL_MS,
+        targetSceneDurationsSec: List<Double>? = null
     ): MasteredStereoAudioSummary = Audio48kStereoMaster.masterToStream(
         outputStream = outputStream,
         decodedPcmPerScene = decodedPcmPerScene,
@@ -460,7 +463,18 @@ object AudioPcmStitcher {
         sceneTransitionSwooshEnabled = sceneTransitionSwooshEnabled,
         darkAmbienceBedEnabled = darkAmbienceBedEnabled,
         voicePitchSemitones = voicePitchSemitones,
-        silenceTailMs = silenceTailMs
+        silenceTailMs = silenceTailMs,
+        targetSceneDurationsSec = targetSceneDurationsSec
+    )
+
+    fun alignSceneSamplesToExactDurationFrames(
+        samples: FloatArray,
+        sceneDurationSec: Double,
+        sampleRate: Int = MASTER_SAMPLE_RATE
+    ): FloatArray = Audio48kStereoMaster.alignSceneSamplesToExactDurationFrames(
+        samples = samples,
+        sceneDurationSec = sceneDurationSec,
+        sampleRate = sampleRate
     )
 
     fun stitchScenes(

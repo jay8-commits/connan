@@ -17,6 +17,7 @@ import com.example.tts.ScheduledSfxEvent
 import com.example.tts.SfxTimelineMixer
 import com.example.tts.SoftKneeLimiter
 import com.example.tts.SonicPitchShifter
+import com.example.tts.StereoBusHighPassFilter
 import com.example.tts.VocalMasteringChain
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -561,5 +562,246 @@ class AudioMastering48kTest {
             "Simulated TTS release thump must not survive into WSOLA/EQ mastered tail (< 1e-4), got $maxSpikeLeak",
             maxSpikeLeak < 1e-4f
         )
+    }
+
+    @Test
+    fun `inter-scene bgm ducking holds across 300ms gap, 45Hz bus hpf strips sub-bass, and sfx uses 35ms fades`() {
+        val sr = 48000
+
+        // 1. Verify 35 ms (1680 samples @ 48 kHz) SFX de-click fade constant & 750ms/1200ms ducking defaults
+        assertEquals(35.0, AudioDeClickProcessor.SFX_DECLICK_FADE_MS, 1e-6)
+        assertEquals(1680, AudioDeClickProcessor.fadeSamplesForMs(sr, AudioDeClickProcessor.SFX_DECLICK_FADE_MS))
+        assertEquals(750.0, RmsAutoDucker.DEFAULT_RELEASE_MS, 1e-6)
+        assertEquals(1200.0, RmsAutoDucker.DEFAULT_HOLD_MS, 1e-6)
+
+        // 2. BGM RMS ducking hold across a 300ms silent inter-scene gap (zero pumping surge)
+        val ducker = RmsAutoDucker(sampleRate = sr)
+        val speech = generateMonoSineFloat(1000.0, 0.25, sr, amp = 0.25f)
+        var duckedGain = 0f
+        for (s in speech) {
+            duckedGain = ducker.stepAndComputeBgmGain(s)
+        }
+        assertEquals(AudioPcmStitcher.BGM_DUCKED_LEVEL, duckedGain, 0.015f)
+
+        // Feed 300 ms silence (14,400 samples): gain must stay held near BGM_DUCKED_LEVEL without pumping up
+        var maxGainDuring300msGap = 0f
+        repeat((0.30 * sr).roundToInt()) {
+            val g = ducker.stepAndComputeBgmGain(0f)
+            if (g > maxGainDuring300msGap) maxGainDuring300msGap = g
+        }
+        assertTrue(
+            "BGM gain must NOT surge during 300ms inter-scene gap (max=$maxGainDuring300msGap vs ducked=${AudioPcmStitcher.BGM_DUCKED_LEVEL})",
+            maxGainDuring300msGap <= AudioPcmStitcher.BGM_DUCKED_LEVEL + 0.015f
+        )
+
+        // Feed another 2.8 seconds of silence (> 1.2s hold + 750ms release): gain recovers smoothly toward pause level
+        var recoveredGain = maxGainDuring300msGap
+        repeat((2.8 * sr).roundToInt()) {
+            recoveredGain = ducker.stepAndComputeBgmGain(0f)
+        }
+        assertTrue(
+            "BGM gain should recover cleanly after >1.2s outro silence (got $recoveredGain)",
+            recoveredGain > AudioPcmStitcher.BGM_PAUSE_LEVEL - 0.04f
+        )
+
+        // 3. 2nd-order 45 Hz Butterworth (Q = 0.707) high-pass filter on SFX + BGM bus
+        val busHpf = StereoBusHighPassFilter(sampleRate = sr, cutoffHz = 45.0, q = BiquadFilter.BUTTERWORTH_Q)
+        assertEquals(-3.01, busHpf.left.magnitudeResponseDb(45.0, sr), 0.05)
+        assertTrue("15 Hz sub-bass should be attenuated > 18 dB", busHpf.left.magnitudeResponseDb(15.0, sr) < -18.0)
+        assertEquals(0.0, busHpf.left.magnitudeResponseDb(200.0, sr), 0.1)
+
+        val sub15L = generateMonoSineFloat(15.0, 0.6, sr, amp = 0.5f)
+        val sub15R = generateMonoSineFloat(15.0, 0.6, sr, amp = 0.5f)
+        val subBefore = rms(sub15L, 9600, sub15L.size)
+        busHpf.processInPlace(sub15L, sub15R)
+        val subAfter = rms(sub15L, 9600, sub15L.size)
+        assertTrue("15 Hz sub-bass thump RMS must drop steeply ($subAfter vs $subBefore)", subAfter < subBefore * 0.15)
+
+        // 4. End-to-end 48 kHz master strips 18 Hz infrasonic custom BGM thump while passing 200 Hz BGM cleanly
+        val sr44 = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        val sub18BgmBytes = generateMono44100Pcm16(18.0, 1.5, amp = 0.8f)
+        val pass200BgmBytes = generateMono44100Pcm16(200.0, 1.5, amp = 0.8f)
+        val silentVoiceScene = ByteArray((1.5 * sr44).roundToInt() * 2)
+        val scenes = listOf(makeScene(1, "Tahimik."))
+        val masteredSub18 = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentVoiceScene),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.PAPER_DIORAMA,
+            customBgmPcm44100Mono = sub18BgmBytes,
+            darkAmbienceBedEnabled = false
+        )
+        val masteredPass200 = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentVoiceScene),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.PAPER_DIORAMA,
+            customBgmPcm44100Mono = pass200BgmBytes,
+            darkAmbienceBedEnabled = false
+        )
+        fun extractLeft(mastered: com.example.tts.MasteredStereoAudioTimeline): FloatArray {
+            val outShorts = ShortArray(mastered.summary.contentFrames.toInt() * 2)
+            ByteBuffer.wrap(mastered.pcm48000StereoBytes, 0, outShorts.size * 2)
+                .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(outShorts)
+            return FloatArray(mastered.summary.contentFrames.toInt()) { i -> outShorts[i * 2] / 32768f }
+        }
+        val subLeft = extractLeft(masteredSub18)
+        val passLeft = extractLeft(masteredPass200)
+        // Measure 0.80s..1.15s (after opening 0.20s SUB_BASS_IMPACT finishes at 0.68s and before end fade)
+        val sub18Rms = rms(subLeft, (0.80 * sr).toInt(), (1.15 * sr).toInt())
+        val pass200Rms = rms(passLeft, (0.80 * sr).toInt(), (1.15 * sr).toInt())
+        assertTrue(
+            "45 Hz bus HPF must attenuate 18 Hz BGM far below 200 Hz BGM ($sub18Rms vs $pass200Rms)",
+            sub18Rms < pass200Rms * 0.25 && sub18Rms < 0.04
+        )
+    }
+
+    @Test
+    fun `sub_bass_impact is capped at -12 dB headroom without pumping speech onset`() {
+        val sr = 48000
+        assertEquals(-12.0, SfxTimelineMixer.SUB_BASS_IMPACT_GAIN_DB, 1e-6)
+        assertTrue(
+            "SUB_BASS_IMPACT_TARGET_PEAK (${SfxTimelineMixer.SUB_BASS_IMPACT_TARGET_PEAK}) should be <= -12 dBFS (~0.2512)",
+            SfxTimelineMixer.SUB_BASS_IMPACT_TARGET_PEAK < 0.252f && SfxTimelineMixer.SUB_BASS_IMPACT_TARGET_PEAK > 0.250f
+        )
+
+        val customFullScale = generateMonoSineFloat(60.0, 0.4, sr, amp = 0.98f)
+        val customMap = mapOf(
+            "SUB_BASS_IMPACT" to customFullScale,
+            "ELECTRIC_HUM" to customFullScale
+        )
+
+        fun peakAbs(samples: FloatArray): Float {
+            var maxA = 0f
+            for (s in samples) {
+                val a = abs(s)
+                if (a > maxA) maxA = a
+            }
+            return maxA
+        }
+
+        val synthSub = SfxTimelineMixer.resolveNormalizedEventSamples(
+            ev = ScheduledSfxEvent(timeSec = 0.0, cue = ProceduralSfxCue.SUB_BASS_IMPACT, cueTag = "SUB_BASS_IMPACT"),
+            sampleRate = sr,
+            resolvedSfxPcmByTag = emptyMap()
+        )
+        val customSub = SfxTimelineMixer.resolveNormalizedEventSamples(
+            ev = ScheduledSfxEvent(timeSec = 0.0, cue = ProceduralSfxCue.SUB_BASS_IMPACT, cueTag = "SUB_BASS_IMPACT"),
+            sampleRate = sr,
+            resolvedSfxPcmByTag = customMap
+        )
+        val customHum = SfxTimelineMixer.resolveNormalizedEventSamples(
+            ev = ScheduledSfxEvent(timeSec = 0.0, cue = ProceduralSfxCue.ELECTRIC_HUM, cueTag = "ELECTRIC_HUM"),
+            sampleRate = sr,
+            resolvedSfxPcmByTag = customMap
+        )
+
+        assertTrue(
+            "Procedural SUB_BASS_IMPACT peak (${peakAbs(synthSub)}) must be capped <= -12 dB",
+            peakAbs(synthSub) <= SfxTimelineMixer.SUB_BASS_IMPACT_TARGET_PEAK + 1e-5f
+        )
+        assertTrue(
+            "Custom SUB_BASS_IMPACT peak (${peakAbs(customSub)}) must be capped <= -12 dB",
+            peakAbs(customSub) <= SfxTimelineMixer.SUB_BASS_IMPACT_TARGET_PEAK + 1e-5f
+        )
+        assertEquals(
+            "Non-sub-bass SFX retains -11 dB scene peak",
+            SfxTimelineMixer.SCENE_SFX_TARGET_PEAK,
+            peakAbs(customHum),
+            1e-4f
+        )
+
+        // End-to-end mix with active speech + SUB_BASS_IMPACT at 0.20s stays cleanly under -1.0 dBFS limiter ceiling
+        val sceneBytes = generateMono44100Pcm16(320.0, 0.8, amp = 0.50f)
+        val scenes = listOf(makeScene(1, "Malakas na impact.", sfxCues = listOf("SUB_BASS_IMPACT")))
+        val mastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(sceneBytes),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = scenes,
+            style = AnimationStyle.DARK_SUSPENSE,
+            resolvedSfxPcmByTag48k = customMap,
+            darkAmbienceBedEnabled = false,
+            voicePitchSemitones = 0.0f
+        )
+        val outShorts = ShortArray(mastered.summary.contentFrames.toInt() * 2)
+        ByteBuffer.wrap(mastered.pcm48000StereoBytes, 0, outShorts.size * 2)
+            .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(outShorts)
+        var maxOut = 0f
+        for (s in outShorts) {
+            val a = abs(s / 32768f)
+            if (a > maxOut) maxOut = a
+        }
+        assertTrue(
+            "Mixed speech + capped SUB_BASS_IMPACT peak ($maxOut) must stay <= -1.0 dBFS ceiling",
+            maxOut <= SoftKneeLimiter.CEILING_LINEAR + 1e-4f
+        )
+    }
+
+    @Test
+    fun `12-scene sample-accurate boundary alignment prevents cumulative drift on padding and trimming`() {
+        val sr = 48000
+        val targetDurationsSec = listOf(
+            1.137, 0.843, 1.251, 0.729,
+            1.083, 0.917, 1.333, 0.667,
+            1.191, 0.809, 1.042, 0.958
+        )
+        // Each scene's raw TTS is 1.0s: scenes >1.0s must be padded, scenes <1.0s must be trimmed smoothly
+        val oneSecSceneBytes = generateMono44100Pcm16(260.0, 1.0, amp = 0.45f)
+        val scenes = targetDurationsSec.indices.map { idx ->
+            makeScene(idx + 1, "Eksena ${idx + 1} sa labindalawang bahagi.")
+        }
+
+        val mastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = List(12) { oneSecSceneBytes },
+            localTimingsPerScene = List(12) { emptyList() },
+            narrationPerScene = scenes.map { it.tagalogNarration },
+            scenes = emptyList(),
+            voicePitchSemitones = 0.0f,
+            targetSceneDurationsSec = targetDurationsSec
+        )
+
+        val summary = mastered.summary
+        assertEquals(12, summary.sceneStartMs.size)
+        assertEquals(12, summary.sceneEndMs.size)
+
+        var expectedCumulativeFrames = 0L
+        for (i in targetDurationsSec.indices) {
+            val expectedSceneFrames = Math.round(targetDurationsSec[i] * sr.toDouble())
+            val actualStartFrame = Math.round((summary.sceneStartMs[i] / 1000.0) * sr.toDouble())
+            val actualEndFrame = Math.round((summary.sceneEndMs[i] / 1000.0) * sr.toDouble())
+
+            assertEquals("Scene ${i + 1} start frame drifted", expectedCumulativeFrames, actualStartFrame)
+            assertEquals(
+                "Scene ${i + 1} duration frames mismatch",
+                expectedSceneFrames,
+                actualEndFrame - actualStartFrame
+            )
+            expectedCumulativeFrames += expectedSceneFrames
+        }
+
+        assertEquals(expectedCumulativeFrames, summary.contentFrames)
+        assertEquals(expectedCumulativeFrames + 72_000L, summary.totalFrames)
+
+        // Trimmed buffer fades cleanly down to zero with no step click
+        val longFloat = generateMonoSineFloat(250.0, 1.2, sr, amp = 0.5f)
+        val trimmed = AudioPcmStitcher.alignSceneSamplesToExactDurationFrames(
+            samples = longFloat,
+            sceneDurationSec = 0.729,
+            sampleRate = sr
+        )
+        assertEquals(Math.round(0.729 * sr).toInt(), trimmed.size)
+        assertTrue("Trimmed scene tail must end near zero (< 1e-4)", abs(trimmed.last()) < 1e-4f)
+
+        // Padded buffer expands to exact target frame count with digital silence padding
+        val padded = AudioPcmStitcher.alignSceneSamplesToExactDurationFrames(
+            samples = longFloat,
+            sceneDurationSec = 1.413,
+            sampleRate = sr
+        )
+        assertEquals(Math.round(1.413 * sr).toInt(), padded.size)
+        assertEquals(0.0f, padded.last(), 1e-6f)
     }
 }
