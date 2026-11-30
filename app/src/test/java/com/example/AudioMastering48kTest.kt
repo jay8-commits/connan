@@ -981,4 +981,37 @@ class AudioMastering48kTest {
             assertTrue("$mode must have audible BGM energy", rms(left, sr, sr * 2) > 0.005)
         }
     }
+
+    @Test
+    fun `buildSfxTimeline with alwaysTriggerSceneBoundarySfx false and no callouts emits zero POP_CALLOUT and one opening SUB_BASS_IMPACT`() {
+        val scenes = listOf(
+            makeScene(sceneId = 1, tagalogNarration = "Unang eksena sa dokumentaryo."),
+            makeScene(sceneId = 2, tagalogNarration = "Pangalawang eksena nang walang callout."),
+            makeScene(sceneId = 3, tagalogNarration = "Pangatlong eksena sa dilim.")
+        )
+        val starts = listOf(0.0, 2450.0, 5100.0)
+        val ends = listOf(2450.0, 5100.0, 7800.0)
+
+        val timeline = SfxTimelineMixer.buildSfxTimeline(
+            scenes = scenes,
+            sceneStartMs = starts,
+            sceneEndMs = ends,
+            style = AnimationStyle.DARK_SUSPENSE,
+            alwaysTriggerSceneBoundarySfx = false,
+            sceneTransitionSwooshEnabled = false
+        )
+
+        assertEquals(
+            "Expected zero POP_CALLOUT events when alwaysTriggerSceneBoundarySfx=false and scenes have no callouts",
+            0,
+            timeline.count { it.cue == ProceduralSfxCue.POP_CALLOUT }
+        )
+        val subImpacts = timeline.filter { it.cue == ProceduralSfxCue.SUB_BASS_IMPACT }
+        assertTrue(
+            "Expected at most one opening SUB_BASS_IMPACT event, got ${subImpacts.size}",
+            subImpacts.size <= 1
+        )
+        assertEquals(1, subImpacts.size)
+        assertEquals(0.20, subImpacts.first().timeSec, 1e-6)
+    }
 }

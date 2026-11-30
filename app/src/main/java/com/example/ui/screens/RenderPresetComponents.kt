@@ -227,13 +227,15 @@ fun CompactQualityAndCaptionControls(
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) ForgeMint else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Text(
                                 text = "${preset.bitrateBps / 1_000_000} Mbps",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) ForgeMint.copy(alpha = 0.9f) else TextSecondary,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -507,7 +509,10 @@ fun VideoQualityAndCaptionSettingsCard(
                                         text = "ACTIVE",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = accent
+                                        color = accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(start = 8.dp)
                                     )
                                 }
                             }

@@ -72,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
@@ -186,11 +187,26 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column {
-                Text(
-                    text = "TWIS • API & Studio Settings",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "TWIS",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ForgeAmber,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "• API & Studio Settings",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = "Voice provider, dual-speaker routing, custom sprites, BGM, and pronunciation rules",
                     style = MaterialTheme.typography.bodySmall,
@@ -212,7 +228,7 @@ fun SettingsScreen(
                         border = BorderStroke(
                             width = 1.dp,
                             brush = Brush.verticalGradient(
-                                colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
+                                colors = listOf(StudioOutlineSpecular, StudioOutline)
                             )
                         ),
                         shape = MaterialTheme.shapes.large
@@ -227,6 +243,9 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -246,15 +265,20 @@ fun SettingsScreen(
                                         )
                                     }
                                     Text(
-                                        text = "ElevenLabs / TTS Proxy",
+                                        text = "ElevenLabs / Proxy",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.checkAllElevenLabsCredits(ttsBaseUrl) },
                                     enabled = !isCheckingCredits,
-                                    modifier = Modifier.testTag("check_credits_button")
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("check_credits_button")
                                 ) {
                                     if (isCheckingCredits) {
                                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -266,7 +290,12 @@ fun SettingsScreen(
                                         )
                                     }
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Check Credits", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "Check Credits",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
 
@@ -721,11 +750,14 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .height(50.dp)
                                     .testTag("save_settings_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ForgeCoral,
+                                    contentColor = Color(0xFF07080B)
+                                )
                             ) {
                                 Icon(Icons.Rounded.Save, contentDescription = "Save Audio Settings")
                                 Spacer(Modifier.width(8.dp))
-                                Text("Save Audio & Voice Settings", fontWeight = FontWeight.Bold)
+                                Text("Save Audio & Voice Settings", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -857,7 +889,7 @@ fun SettingsScreen(
                 border = BorderStroke(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
-                        colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
+                        colors = listOf(StudioOutlineSpecular, StudioOutline)
                     )
                 ),
                 shape = MaterialTheme.shapes.large
@@ -872,6 +904,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -891,9 +926,11 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "CC0 Sound Effects (Auto-SFX)",
+                                text = "CC0 Sound Effects",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Surface(
@@ -901,9 +938,12 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "${sfxCacheStats.fileCount} cached",
+                                text = "${sfxCacheStats.fileCount} Cached",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ForgeMint,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
@@ -946,7 +986,7 @@ fun SettingsScreen(
                     Surface(
                         color = StudioSurfaceElevated,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, StudioOutline),
+                        border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -956,23 +996,32 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
                                 Text(
-                                    text = "Local Offline Cache (tf_sfx/)",
+                                    text = "Offline SFX Cache (tf_sfx/)",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 val cachedKb = sfxCacheStats.totalBytes / 1024L
                                 Text(
                                     text = "${sfxCacheStats.fileCount} file(s) • $cachedKb KB cached",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("sfx_cache_stats_text")
                                 )
                             }
                             OutlinedButton(
                                 onClick = { viewModel.clearSfxCache() },
                                 enabled = sfxCacheStats.fileCount > 0,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("clear_cached_sfx_button")
@@ -982,8 +1031,13 @@ fun SettingsScreen(
                                     contentDescription = "Clear Cached SFX",
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Clear Cached SFX", style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Clear Cache",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -993,13 +1047,18 @@ fun SettingsScreen(
             // 5C. DOCUMENTARY & B-ROLL IMAGES (WIKIMEDIA COMMONS + PEXELS API + LOCAL CACHE)
             Card(
                 colors = CardDefaults.cardColors(containerColor = StudioSurface),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, StudioOutline)
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(StudioOutlineSpecular, StudioOutline)
+                    )
+                )
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -1008,6 +1067,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -1027,9 +1089,11 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Documentary & B-Roll Images",
+                                text = "Documentary & B-Roll",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Surface(
@@ -1037,9 +1101,12 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "Cached Images: ${imageCacheStats.fileCount}",
+                                text = "${imageCacheStats.fileCount} Cached",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ForgeCyan,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
@@ -1082,7 +1149,7 @@ fun SettingsScreen(
                     Surface(
                         color = StudioSurfaceElevated,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, StudioOutline),
+                        border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1092,23 +1159,32 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
                                 Text(
                                     text = "Cached Images (tf_img/)",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 val cachedImgKb = imageCacheStats.totalBytes / 1024L
                                 Text(
                                     text = "${imageCacheStats.fileCount} file(s) • $cachedImgKb KB cached",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("image_cache_stats_text")
                                 )
                             }
                             OutlinedButton(
                                 onClick = { viewModel.clearImageCache() },
                                 enabled = imageCacheStats.fileCount > 0,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("clear_cached_images_button")
@@ -1118,8 +1194,13 @@ fun SettingsScreen(
                                     contentDescription = "Clear Cached Images",
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Clear Cached Images", style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Clear Cache",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -1127,7 +1208,7 @@ fun SettingsScreen(
                     Surface(
                         color = StudioSurfaceElevated,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, StudioOutline),
+                        border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1137,23 +1218,32 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
                                 Text(
                                     text = "Cached Video Clips (tf_vid/)",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 val cachedVidMb = videoCacheStats.totalBytes / (1024.0 * 1024.0)
                                 Text(
                                     text = "${videoCacheStats.clipCount} clip(s) • ${videoCacheStats.frameFileCount} frames • ${String.format(java.util.Locale.US, "%.1f", cachedVidMb)} MB",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("video_cache_stats_text")
                                 )
                             }
                             OutlinedButton(
                                 onClick = { viewModel.clearVideoCache() },
                                 enabled = videoCacheStats.clipCount > 0,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("clear_cached_videos_button")
@@ -1163,8 +1253,13 @@ fun SettingsScreen(
                                     contentDescription = "Clear Cached Videos",
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Clear Cached Videos", style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Clear Cache",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -1180,10 +1275,12 @@ fun SettingsScreen(
             )
 
             Text(
-                text = "TWIS • made by jay solis",
+                text = "TWIS • by Jay Solis",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)

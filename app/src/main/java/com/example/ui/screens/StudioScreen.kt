@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,11 +41,15 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Remove
@@ -61,22 +71,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -85,20 +104,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
 import com.example.llm.DirectStoryboardParser
+import com.example.model.BgmSourceMode
 import com.example.model.PipelineStep
 import com.example.model.SceneVideoAttachment
 import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.render.Safe3dSupport
+import com.example.ui.theme.BrushedGoldGradientBrush
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
-import com.example.ui.theme.ForgeCoralDark
 import com.example.ui.theme.ForgeCyan
+import com.example.ui.theme.ForgeGold
+import com.example.ui.theme.ForgeGoldDeep
+import com.example.ui.theme.ForgeGoldLight
 import com.example.ui.theme.ForgeMint
+import com.example.ui.theme.ObsidianSpecularBorderBrush
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioOutlineSpecular
@@ -108,6 +131,8 @@ import com.example.ui.theme.StudioSurfaceHighlight
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun StudioScreen(
@@ -169,542 +194,504 @@ fun StudioScreen(
         }
     )
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { _ ->
-            // Start generation whether granted or denied (service still runs foreground)
-            viewModel.startGeneration(voiceIdDraft = voiceInput, voiceIdCatDraft = voiceCatInput)
+    val bgmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) viewModel.importCustomBgm(uri)
         }
     )
 
-    fun triggerGenerate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var activeStep by rememberSaveable { mutableIntStateOf(0) }
+    var sceneClipsExpanded by rememberSaveable { mutableStateOf(false) }
+    var masterAudioExpanded by rememberSaveable { mutableStateOf(false) }
+
+    var scriptSectionY by remember { mutableIntStateOf(0) }
+    var mediaAudioSectionY by remember { mutableIntStateOf(0) }
+    var exportSectionY by remember { mutableIntStateOf(0) }
+
+    fun handleAutoPasteFromClipboard() {
+        val sysClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val sysClipText = sysClipboard?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+        val composeClipText = clipboardManager.getText()?.text
+        val pasted = sysClipText?.takeIf { it.isNotBlank() } ?: composeClipText?.takeIf { it.isNotBlank() }
+        if (!pasted.isNullOrBlank()) {
+            viewModel.updateDirectScriptText(pasted)
+            viewModel.notifyMessage("Auto-pasted ${pasted.length} chars from clipboard")
+        } else {
+            viewModel.notifyMessage("Clipboard is empty — copy HTML or script first")
         }
+    }
+
+    fun triggerGenerate() {
         viewModel.startGeneration(voiceIdDraft = voiceInput, voiceIdCatDraft = voiceCatInput)
     }
 
-    Column(
+    val activePlusQueued = if (progress.isRunning) {
+        1 + progress.queuedBatchCount
+    } else {
+        stagedRenderQueue.size
+    }
+    val maxQueue = com.example.service.VideoGenerationService.MAX_BATCH_QUEUE_SIZE
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .background(StudioObsidian)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 640.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp)
+                .padding(top = 12.dp, bottom = 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Studio Header Banner
-            StudioTopHeader(aspectRatio = aspectRatio)
-
-            // Direct Storyboard / Script Input Card (Local Direct Script Workflow)
-            DirectScriptInputCard(
-                scriptText = directScriptText,
-                onScriptChange = { viewModel.updateDirectScriptText(it) },
-                onImportFile = {
-                    directScriptLauncher.launch(
-                        arrayOf("text/html", "image/svg+xml", "application/json", "text/plain", "*/*")
-                    )
-                },
-                onCopyTemplate = {
-                    clipboardManager.setText(AnnotatedString(DirectStoryboardParser.COPY_JSON_TEMPLATE))
-                    viewModel.notifyMessage("Copied JSON storyboard template to clipboard")
-                },
-                onOpenPreview = onOpenPreviewTab,
-                onClear = { viewModel.updateDirectScriptText("") }
-            )
-
-            // Per-scene CCTV / Documentary MP4 Video Clip Attachment Card
-            val detectedSceneIds = remember(directScriptText, selectedStyle) {
-                if (directScriptText.isBlank()) {
-                    listOf(1, 2, 3, 4)
-                } else {
-                    runCatching {
-                        DirectStoryboardParser.parse(directScriptText, selectedStyle)
-                            .scenes
-                            .mapIndexed { idx, s -> s.sceneId.takeIf { it > 0 } ?: (idx + 1) }
-                            .distinct()
-                            .ifEmpty { listOf(1, 2, 3, 4) }
-                    }.getOrElse { listOf(1, 2, 3, 4) }
-                }
-            }
-            SceneVideoAttachmentsCard(
-                detectedSceneIds = detectedSceneIds,
-                selectedSceneId = targetSceneVideoId,
-                onSelectSceneId = { targetSceneVideoId = it.coerceIn(1, 99) },
-                attachedClips = settings.sceneVideoClips,
-                extractingSceneId = extractingSceneVideoId,
-                onAttachClipClick = {
-                    sceneVideoLauncher.launch(arrayOf("video/mp4", "video/*"))
-                },
-                onRemoveClip = { viewModel.removeSceneVideoClip(it) },
-                onClearAll = { viewModel.clearSceneVideoClips() }
-            )
-
-            if (static3dReport.isWebGl) {
-                Static3dHtmlCheckCard(
-                    staticReport = static3dReport,
-                    activeTier = resolved3dTier,
-                    lastScanResult = progress.last3dScanResult,
-                    onOpen3dDoctor = { show3dDoctorDialog = true }
-                )
-            }
-
-            // Format & Dual Voices Selector
-            Card(
-                colors = CardDefaults.cardColors(containerColor = StudioSurface),
-                border = BorderStroke(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(StudioOutlineSpecular.copy(alpha = 0.65f), StudioOutline.copy(alpha = 0.7f))
-                    )
-                ),
-                shape = MaterialTheme.shapes.large
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Studio Header Banner
+                StudioTopHeader(aspectRatio = aspectRatio)
+
+                // Sleek 3-Step Pill Bar (01 Script | 02 Media & Audio | 03 Export)
+                StudioStepPillBar(
+                    selectedStep = activeStep,
+                    onSelectStep = { step ->
+                        activeStep = step
+                        coroutineScope.launch {
+                            when (step) {
+                                0 -> scrollState.animateScrollTo(scriptSectionY.coerceAtLeast(0))
+                                1 -> {
+                                    sceneClipsExpanded = true
+                                    scrollState.animateScrollTo(mediaAudioSectionY.coerceAtLeast(0))
+                                }
+                                2 -> scrollState.animateScrollTo(exportSectionY.coerceAtLeast(0))
+                            }
+                        }
+                    }
+                )
+
+                // STEP 01: Direct Storyboard Card + 1-Tap Auto-Paste Toolbar
+                Box(
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        scriptSectionY = coords.positionInParent().y.roundToInt()
+                    }
+                ) {
+                    DirectScriptInputCard(
+                        scriptText = directScriptText,
+                        aspectRatio = aspectRatio,
+                        onScriptChange = { viewModel.updateDirectScriptText(it) },
+                        onImportFile = {
+                            directScriptLauncher.launch(
+                                arrayOf("text/html", "image/svg+xml", "application/json", "text/plain", "*/*")
+                            )
+                        },
+                        onAutoPaste = ::handleAutoPasteFromClipboard,
+                        onCopyTemplate = {
+                            clipboardManager.setText(AnnotatedString(DirectStoryboardParser.COPY_JSON_TEMPLATE))
+                            viewModel.notifyMessage("Copied JSON storyboard template to clipboard")
+                        },
+                        onOpenPreview = onOpenPreviewTab,
+                        onClear = { viewModel.updateDirectScriptText("") }
+                    )
+                }
+
+                // STEP 02: Media & Audio Accordions
+                val detectedSceneIds = remember(directScriptText, selectedStyle) {
+                    if (directScriptText.isBlank()) {
+                        listOf(1, 2, 3, 4)
+                    } else {
+                        runCatching {
+                            DirectStoryboardParser.parse(directScriptText, selectedStyle)
+                                .scenes
+                                .mapIndexed { idx, s -> s.sceneId.takeIf { it > 0 } ?: (idx + 1) }
+                                .distinct()
+                                .ifEmpty { listOf(1, 2, 3, 4) }
+                        }.getOrElse { listOf(1, 2, 3, 4) }
+                    }
+                }
+
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            mediaAudioSectionY = coords.positionInParent().y.roundToInt()
+                        },
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ForgeCoral.copy(alpha = 0.14f))
-                                    .border(1.dp, ForgeCoral.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = null,
-                                    tint = ForgeCoral,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Video Format & Dual Voices",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Canvas aspect ratio & ${settings.ttsProvider.displayName} routing",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = onOpenSettingsTab,
-                            color = ForgeCyan.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.45f)),
-                            modifier = Modifier.testTag("studio_active_provider_badge")
-                        ) {
-                            Text(
-                                text = settings.ttsProvider.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ForgeCyan,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-
-                    // Aspect Ratio Switcher (9:16 Vertical vs 16:9 Widescreen)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Video Aspect Ratio",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            VideoAspectRatio.entries.forEach { ratioOption ->
-                                val selected = aspectRatio == ratioOption
-                                val accent = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) ForgeCoral else ForgeCyan
-                                val tag = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) "aspect_ratio_9_16" else "aspect_ratio_16_9"
-                                Surface(
-                                    onClick = { viewModel.selectAspectRatio(ratioOption) },
-                                    color = if (selected) accent.copy(alpha = 0.14f) else StudioSurfaceElevated,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) accent.copy(alpha = 0.85f) else StudioOutline
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 52.dp)
-                                        .testTag(tag)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = ratioOption.shortLabel,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) {
-                                                "1080x1920 • Shorts"
-                                            } else {
-                                                "1920x1080 • YouTube"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) accent.copy(alpha = 0.9f) else TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    CompactQualityAndCaptionControls(
-                        selectedQuality = settings.videoQuality,
-                        selectedCaptionStyle = settings.captionStyle,
-                        burnCaptionsEnabled = settings.burnCaptionsEnabled,
-                        exportSrtEnabled = settings.exportSrtFileEnabled,
-                        onSelectQuality = { viewModel.setVideoQuality(it) },
-                        onSelectCaptionStyle = { viewModel.setCaptionStyle(it) },
-                        onToggleBurnCaptions = { viewModel.setBurnCaptionsEnabled(it) },
-                        onToggleExportSrt = { viewModel.setExportSrtFileEnabled(it) }
+                    SceneClipsAccordionCard(
+                        expanded = sceneClipsExpanded || extractingSceneVideoId != null,
+                        onToggleExpand = { sceneClipsExpanded = !sceneClipsExpanded },
+                        detectedSceneIds = detectedSceneIds,
+                        selectedSceneId = targetSceneVideoId,
+                        onSelectSceneId = { targetSceneVideoId = it.coerceIn(1, 99) },
+                        attachedClips = settings.sceneVideoClips,
+                        extractingSceneId = extractingSceneVideoId,
+                        onAttachClipClick = {
+                            sceneVideoLauncher.launch(arrayOf("video/mp4", "video/*"))
+                        },
+                        onRemoveClip = { viewModel.removeSceneVideoClip(it) },
+                        onClearAll = { viewModel.clearSceneVideoClips() }
                     )
 
-                    if (settings.ttsProvider == TtsProviderType.ELEVEN_LABS) {
-                        // ElevenLabs Voice Presets + Editable Dual Voice IDs
+                    MasterAudioBgmAccordionCard(
+                        expanded = masterAudioExpanded,
+                        onToggleExpand = { masterAudioExpanded = !masterAudioExpanded },
+                        selectedBgmMode = settings.bgmSourceMode,
+                        customBgmName = settings.customBgmName,
+                        onSelectBgmMode = { viewModel.setBgmSourceMode(it) },
+                        onImportBgm = { bgmLauncher.launch(arrayOf("audio/*")) },
+                        onClearBgm = { viewModel.clearCustomBgm() }
+                    )
+                }
+
+                if (static3dReport.isWebGl) {
+                    Static3dHtmlCheckCard(
+                        staticReport = static3dReport,
+                        activeTier = resolved3dTier,
+                        lastScanResult = progress.last3dScanResult,
+                        onOpen3dDoctor = { show3dDoctorDialog = true }
+                    )
+                }
+
+                // STEP 03: Export Format, Quality & Voice Routing
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = StudioSurface),
+                    border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        exportSectionY = coords.positionInParent().y.roundToInt()
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            BuiltInPrompts.VOICE_PRESETS.forEach { preset ->
-                                val active = voiceInput == preset.id
-                                FilterChip(
-                                    selected = active,
-                                    onClick = {
-                                        voiceInput = preset.id
-                                        viewModel.selectVoiceId(preset.id)
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = ForgeCoral.copy(alpha = 0.18f),
-                                        selectedLabelColor = ForgeCoral
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = active,
-                                        borderColor = StudioOutline,
-                                        selectedBorderColor = ForgeCoral.copy(alpha = 0.7f)
-                                    ),
-                                    label = {
-                                        Text(
-                                            text = "${preset.name} • ${preset.tag}",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = voiceInput,
-                            onValueChange = { raw ->
-                                val clean = raw.replace("\r", "").replace("\n", "").trim()
-                                voiceInput = clean
-                                viewModel.selectVoiceId(clean)
-                            },
-                            label = { Text("Primary Voice ID (Narrator / Character 1)") },
-                            singleLine = true,
-                            leadingIcon = {
-                                Icon(Icons.Rounded.GraphicEq, contentDescription = "Primary Voice ID")
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("voice_id_input"),
-                            colors = studioTextFieldColors()
-                        )
-                        OutlinedTextField(
-                            value = voiceCatInput,
-                            onValueChange = { raw ->
-                                val clean = raw.replace("\r", "").replace("\n", "").trim()
-                                voiceCatInput = clean
-                                viewModel.setSecondaryVoiceId(clean)
-                            },
-                            label = { Text("Secondary Voice ID (Character 2 — Optional)") },
-                            placeholder = {
-                                Text("Used for: ${settings.secondarySpeakerNames.joinToString(", ").ifBlank { "cat" }}")
-                            },
-                            singleLine = true,
-                            leadingIcon = {
-                                Icon(Icons.Rounded.GraphicEq, contentDescription = "Secondary Voice ID")
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("voice_id_cat_input"),
-                            colors = studioTextFieldColors()
-                        )
-                    } else {
-                        val primarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
-                            settings.effectiveEdgePrimaryVoice
-                        } else {
-                            settings.effectivePhonePrimaryVoice.ifBlank { "Auto Filipino Voice" }
-                        }
-                        val secondarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
-                            settings.effectiveEdgeSecondaryVoice
-                        } else {
-                            settings.effectivePhoneSecondaryVoice.ifBlank { "Same as primary" }
-                        }
-                        Surface(
-                            color = StudioSurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, StudioOutline),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ForgeGold.copy(alpha = 0.14f))
+                                        .border(1.dp, ForgeGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = ForgeGold,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Column {
                                     Text(
-                                        text = "Primary: $primarySummary",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = "Export Format & Voices",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Secondary: $secondarySummary",
+                                        text = "Aspect ratio, quality & ${settings.ttsProvider.displayName}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                TextButton(onClick = onOpenSettingsTab) {
-                                    Text("Configure", color = ForgeAmber, fontWeight = FontWeight.Bold)
+                            }
+                            Surface(
+                                onClick = onOpenSettingsTab,
+                                color = ForgeGold.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("studio_active_provider_badge")
+                            ) {
+                                Text(
+                                    text = settings.ttsProvider.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ForgeGold,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        // Aspect Ratio Switcher (9:16 Vertical vs 16:9 Widescreen)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Video Aspect Ratio",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                VideoAspectRatio.entries.forEach { ratioOption ->
+                                    val selected = aspectRatio == ratioOption
+                                    val accent = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) ForgeGold else ForgeCyan
+                                    val tag = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) "aspect_ratio_9_16" else "aspect_ratio_16_9"
+                                    Surface(
+                                        onClick = { viewModel.selectAspectRatio(ratioOption) },
+                                        color = if (selected) accent.copy(alpha = 0.14f) else StudioSurfaceElevated,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) accent.copy(alpha = 0.85f) else StudioOutlineSpecular.copy(alpha = 0.6f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 52.dp)
+                                            .testTag(tag)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = ratioOption.shortLabel,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                text = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) {
+                                                    "1080x1920 • Shorts"
+                                                } else {
+                                                    "1920x1080 • YouTube"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) accent.copy(alpha = 0.9f) else TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        CompactQualityAndCaptionControls(
+                            selectedQuality = settings.videoQuality,
+                            selectedCaptionStyle = settings.captionStyle,
+                            burnCaptionsEnabled = settings.burnCaptionsEnabled,
+                            exportSrtEnabled = settings.exportSrtFileEnabled,
+                            onSelectQuality = { viewModel.setVideoQuality(it) },
+                            onSelectCaptionStyle = { viewModel.setCaptionStyle(it) },
+                            onToggleBurnCaptions = { viewModel.setBurnCaptionsEnabled(it) },
+                            onToggleExportSrt = { viewModel.setExportSrtFileEnabled(it) }
+                        )
+
+                        if (settings.ttsProvider == TtsProviderType.ELEVEN_LABS) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                BuiltInPrompts.VOICE_PRESETS.forEach { preset ->
+                                    val active = voiceInput == preset.id
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = {
+                                            voiceInput = preset.id
+                                            viewModel.selectVoiceId(preset.id)
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ForgeGold.copy(alpha = 0.18f),
+                                            selectedLabelColor = ForgeGold
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = active,
+                                            borderColor = StudioOutlineSpecular.copy(alpha = 0.6f),
+                                            selectedBorderColor = ForgeGold.copy(alpha = 0.7f)
+                                        ),
+                                        label = {
+                                            Text(
+                                                text = "${preset.name} • ${preset.tag}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = voiceInput,
+                                onValueChange = { raw ->
+                                    val clean = raw.replace("\r", "").replace("\n", "").trim()
+                                    voiceInput = clean
+                                    viewModel.selectVoiceId(clean)
+                                },
+                                label = { Text("Primary Voice ID (Narrator / Character 1)") },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.GraphicEq, contentDescription = "Primary Voice ID")
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("voice_id_input"),
+                                colors = studioTextFieldColors()
+                            )
+                            OutlinedTextField(
+                                value = voiceCatInput,
+                                onValueChange = { raw ->
+                                    val clean = raw.replace("\r", "").replace("\n", "").trim()
+                                    voiceCatInput = clean
+                                    viewModel.setSecondaryVoiceId(clean)
+                                },
+                                label = { Text("Secondary Voice ID (Character 2 — Optional)") },
+                                placeholder = {
+                                    Text("Used for: ${settings.secondarySpeakerNames.joinToString(", ").ifBlank { "cat" }}")
+                                },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.GraphicEq, contentDescription = "Secondary Voice ID")
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("voice_id_cat_input"),
+                                colors = studioTextFieldColors()
+                            )
+                        } else {
+                            val primarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
+                                settings.effectiveEdgePrimaryVoice
+                            } else {
+                                settings.effectivePhonePrimaryVoice.ifBlank { "Auto Filipino Voice" }
+                            }
+                            val secondarySummary = if (settings.ttsProvider == TtsProviderType.EDGE_VOICE) {
+                                settings.effectiveEdgeSecondaryVoice
+                            } else {
+                                settings.effectivePhoneSecondaryVoice.ifBlank { "Same as primary" }
+                            }
+                            Surface(
+                                color = StudioSurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Primary: $primarySummary",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Secondary: $secondarySummary",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = onOpenSettingsTab) {
+                                        Text(
+                                            text = "Configure",
+                                            color = ForgeGold,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            CustomBgmCard(
-                selectedBgmMode = settings.bgmSourceMode,
-                customBgmName = settings.customBgmName,
-                onSelectBgmMode = { viewModel.setBgmSourceMode(it) },
-                onImportBgm = { uri -> viewModel.importCustomBgm(uri) },
-                onClearBgm = { viewModel.clearCustomBgm() }
-            )
+                if (availableCheckpoint != null && !progress.isRunning) {
+                    ResumeCheckpointCard(
+                        checkpoint = availableCheckpoint!!,
+                        onResume = { viewModel.resumeRender() },
+                        onDiscard = { viewModel.discardCheckpoint() }
+                    )
+                }
 
-            // 5. GENERATE VIDEO CTA + ADD TO BATCH QUEUE (UP TO 5) + LIVE PIPELINE STEPPER
-            val activePlusQueued = if (progress.isRunning) {
-                1 + progress.queuedBatchCount
-            } else {
-                stagedRenderQueue.size
-            }
-            val maxQueue = com.example.service.VideoGenerationService.MAX_BATCH_QUEUE_SIZE
+                if (stagedRenderQueue.isNotEmpty() && !progress.isRunning) {
+                    BatchQueuePreviewCard(
+                        items = stagedRenderQueue,
+                        maxCount = maxQueue,
+                        onRemove = { id -> viewModel.removeQueuedRenderItem(id) },
+                        onClear = { viewModel.clearRenderQueue() }
+                    )
+                }
 
-            if (availableCheckpoint != null && !progress.isRunning) {
-                ResumeCheckpointCard(
-                    checkpoint = availableCheckpoint!!,
-                    onResume = { viewModel.resumeRender() },
-                    onDiscard = { viewModel.discardCheckpoint() }
-                )
-            }
-
-            if (!progress.isRunning) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(ForgeCoral, ForgeCoralDark)
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.22f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable { triggerGenerate() }
-                            .testTag("generate_video_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MovieCreation,
-                                contentDescription = "Generate Video",
-                                tint = Color.White,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (stagedRenderQueue.isNotEmpty()) {
-                                    "Render Batch (${stagedRenderQueue.size})"
-                                } else {
-                                    "Generate Video"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                // Live Step-by-Step Progress Card
+                if (progress.step != PipelineStep.IDLE) {
+                    PipelineProgressCard(
+                        progress = progress,
+                        canResumeFromCheckpoint = availableCheckpoint != null,
+                        onOpenVideos = onOpenVideosTab,
+                        onOpenSettingsTab = onOpenSettingsTab,
+                        onResumeRender = { viewModel.resumeRender() },
+                        onCopyLog = {
+                            clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticLogText()))
+                            viewModel.notifyMessage("Copied diagnostic log (no API keys included)")
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = { viewModel.addToRenderQueue(voiceIdDraft = voiceInput, voiceIdCatDraft = voiceCatInput) },
-                        enabled = stagedRenderQueue.size < maxQueue,
-                        border = BorderStroke(1.2.dp, ForgeCyan.copy(alpha = 0.7f)),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .height(54.dp)
-                            .testTag("add_to_queue_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add to Queue",
-                            tint = ForgeCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (stagedRenderQueue.isEmpty()) "Add to Queue" else "Queue (${stagedRenderQueue.size}/$maxQueue)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ForgeCyan,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                    )
                 }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { viewModel.cancelGeneration() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("cancel_render_button"),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cancel",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (progress.totalBatchCount > 1) {
-                                "Cancel Batch (${progress.currentBatchIndex}/${progress.totalBatchCount})"
-                            } else {
-                                "Cancel Render"
-                            },
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
-                    OutlinedButton(
-                        onClick = { viewModel.addToRenderQueue(voiceIdDraft = voiceInput, voiceIdCatDraft = voiceCatInput) },
-                        enabled = activePlusQueued < maxQueue,
-                        border = BorderStroke(1.5.dp, ForgeCyan.copy(alpha = 0.8f)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .height(50.dp)
-                            .testTag("add_to_queue_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QueuePlayNext,
-                            contentDescription = "Add to Queue",
-                            tint = ForgeCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Queue ($activePlusQueued/$maxQueue)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ForgeCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
-
-            if (stagedRenderQueue.isNotEmpty() && !progress.isRunning) {
-                BatchQueuePreviewCard(
-                    items = stagedRenderQueue,
-                    maxCount = maxQueue,
-                    onRemove = { id -> viewModel.removeQueuedRenderItem(id) },
-                    onClear = { viewModel.clearRenderQueue() }
-                )
-            }
-
-            // Live Step-by-Step Progress Card
-            if (progress.step != PipelineStep.IDLE) {
-                PipelineProgressCard(
-                    progress = progress,
-                    canResumeFromCheckpoint = availableCheckpoint != null,
-                    onOpenVideos = onOpenVideosTab,
-                    onOpenSettingsTab = onOpenSettingsTab,
-                    onResumeRender = { viewModel.resumeRender() },
-                    onCopyLog = {
-                        clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticLogText()))
-                        viewModel.notifyMessage("Copied diagnostic log (no API keys included)")
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
+
+        // Pinned Elevated Floating Frosted-Glass Action Dock
+        FloatingStudioActionDock(
+            isRunning = progress.isRunning,
+            stagedQueueCount = stagedRenderQueue.size,
+            activePlusQueued = activePlusQueued,
+            maxQueue = maxQueue,
+            currentBatchIndex = progress.currentBatchIndex,
+            totalBatchCount = progress.totalBatchCount,
+            onGenerateClick = ::triggerGenerate,
+            onQueueClick = {
+                viewModel.addToRenderQueue(voiceIdDraft = voiceInput, voiceIdCatDraft = voiceCatInput)
+            },
+            onCancelClick = { viewModel.cancelGeneration() },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        )
     }
 
     if (show3dDoctorDialog) {
@@ -720,47 +707,268 @@ fun StudioScreen(
 }
 
 @Composable
+private fun FloatingStudioActionDock(
+    isRunning: Boolean,
+    stagedQueueCount: Int,
+    activePlusQueued: Int,
+    maxQueue: Int,
+    currentBatchIndex: Int,
+    totalBatchCount: Int,
+    onGenerateClick: () -> Unit,
+    onQueueClick: () -> Unit,
+    onCancelClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xEB11141C),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(ForgeGold.copy(alpha = 0.42f), StudioOutlineSpecular)
+            )
+        ),
+        shadowElevation = 14.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 640.dp)
+            .testTag("studio_floating_action_dock")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isRunning) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(BrushedGoldGradientBrush)
+                        .border(
+                            width = 1.dp,
+                            color = ForgeGoldLight.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(15.dp)
+                        )
+                        .clickable { onGenerateClick() }
+                        .testTag("generate_video_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MovieCreation,
+                            contentDescription = "Generate Video",
+                            tint = StudioObsidian,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (stagedQueueCount > 0) {
+                                "Render Batch ($stagedQueueCount)"
+                            } else {
+                                "Generate Video"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StudioObsidian,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onQueueClick,
+                    enabled = stagedQueueCount < maxQueue,
+                    border = BorderStroke(1.2.dp, StudioOutlineSpecular),
+                    shape = RoundedCornerShape(15.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("add_to_queue_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QueuePlayNext,
+                        contentDescription = "Queue",
+                        tint = ForgeGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (stagedQueueCount == 0) "Queue" else "Queue ($stagedQueueCount)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFFF4F6FA),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onCancelClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("cancel_render_button"),
+                    shape = RoundedCornerShape(15.dp),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Cancel",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (totalBatchCount > 1) {
+                            "Cancel Batch ($currentBatchIndex/$totalBatchCount)"
+                        } else {
+                            "Cancel Render"
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onQueueClick,
+                    enabled = activePlusQueued < maxQueue,
+                    shape = RoundedCornerShape(15.dp),
+                    border = BorderStroke(1.2.dp, ForgeGold.copy(alpha = 0.7f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("add_to_queue_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QueuePlayNext,
+                        contentDescription = "Add to Queue",
+                        tint = ForgeGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Queue ($activePlusQueued/$maxQueue)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ForgeGold,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioStepPillBar(
+    selectedStep: Int,
+    onSelectStep: (Int) -> Unit
+) {
+    val steps = listOf(
+        0 to "01 Script",
+        1 to "02 Media & Audio",
+        2 to "03 Export"
+    )
+    Surface(
+        color = StudioSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("studio_step_pill_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            steps.forEach { (idx, label) ->
+                val active = selectedStep == idx
+                Surface(
+                    onClick = { onSelectStep(idx) },
+                    color = if (active) ForgeGold.copy(alpha = 0.16f) else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (active) BorderStroke(1.dp, ForgeGold.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp)
+                        .testTag("studio_step_pill_$idx")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) ForgeGold else TextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudioTopHeader(aspectRatio: VideoAspectRatio) {
+    val resolutionBadge = "${aspectRatio.shortLabel} • 1080P"
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF15192B), Color(0xFF0E1320), Color(0xFF1B141D))
+                    colors = listOf(Color(0xFF141822), Color(0xFF0E1118), Color(0xFF171411))
                 )
             )
             .drawBehind {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(ForgeCoral.copy(alpha = 0.22f), Color.Transparent),
-                        center = Offset(size.width * 0.14f, size.height * 0.22f),
+                        colors = listOf(ForgeGold.copy(alpha = 0.20f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.20f),
                         radius = size.width * 0.45f
                     ),
-                    center = Offset(size.width * 0.14f, size.height * 0.22f),
+                    center = Offset(size.width * 0.12f, size.height * 0.20f),
                     radius = size.width * 0.45f
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(ForgeCyan.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.85f),
+                        colors = listOf(ForgeGoldLight.copy(alpha = 0.10f), Color.Transparent),
+                        center = Offset(size.width * 0.90f, size.height * 0.80f),
                         radius = size.width * 0.4f
                     ),
-                    center = Offset(size.width * 0.92f, size.height * 0.85f),
+                    center = Offset(size.width * 0.90f, size.height * 0.80f),
                     radius = size.width * 0.4f
                 )
             }
             .border(
                 width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        StudioOutlineSpecular.copy(alpha = 0.8f),
-                        StudioOutline.copy(alpha = 0.7f)
-                    )
-                ),
+                brush = ObsidianSpecularBorderBrush,
                 shape = RoundedCornerShape(22.dp)
             )
-            .padding(horizontal = 16.dp, vertical = 15.dp)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -768,81 +976,87 @@ private fun StudioTopHeader(aspectRatio: VideoAspectRatio) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(ForgeCoral, ForgeAmber)
-                            )
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BrushedGoldGradientBrush)
+                        .border(1.dp, ForgeGoldLight.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = "TWIS Studio Emblem",
                         tint = StudioObsidian,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "TWIS",
                             style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 23.sp,
-                                letterSpacing = 1.2.sp
+                                fontSize = 21.sp,
+                                letterSpacing = 1.1.sp
                             ),
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = ForgeGold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Surface(
                             color = Color.White.copy(alpha = 0.06f),
                             shape = CircleShape,
-                            border = BorderStroke(0.75.dp, StudioOutlineSpecular.copy(alpha = 0.55f))
+                            border = BorderStroke(0.75.dp, StudioOutlineSpecular)
                         ) {
                             Text(
-                                text = "made by jay solis",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                color = TextMuted,
+                                text = "by Jay Solis",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = TextSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                                     .testTag("creator_credit_badge")
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${aspectRatio.width}x${aspectRatio.height} • 30fps Direct Video Engine",
+                        text = "${aspectRatio.width}x${aspectRatio.height} • 30fps Pro Engine",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
             Surface(
-                color = ForgeCoral.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ForgeCoral.copy(alpha = 0.45f))
+                color = ForgeGold.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.5f))
             ) {
                 Text(
-                    text = aspectRatio.shortLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = resolutionBadge,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = ForgeAmber,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    color = ForgeGold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("header_resolution_badge")
                 )
             }
         }
@@ -852,8 +1066,10 @@ private fun StudioTopHeader(aspectRatio: VideoAspectRatio) {
 @Composable
 private fun DirectScriptInputCard(
     scriptText: String,
+    aspectRatio: VideoAspectRatio,
     onScriptChange: (String) -> Unit,
     onImportFile: () -> Unit,
+    onAutoPaste: () -> Unit,
     onCopyTemplate: () -> Unit,
     onOpenPreview: () -> Unit,
     onClear: () -> Unit
@@ -864,12 +1080,7 @@ private fun DirectScriptInputCard(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = StudioSurface),
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(ForgeMint.copy(alpha = 0.55f), StudioOutline.copy(alpha = 0.8f))
-            )
-        ),
+        border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
         shape = MaterialTheme.shapes.large,
         modifier = Modifier.testTag("direct_script_card")
     ) {
@@ -885,25 +1096,27 @@ private fun DirectScriptInputCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(ForgeMint.copy(alpha = 0.14f))
-                            .border(1.dp, ForgeMint.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                            .background(ForgeGold.copy(alpha = 0.14f))
+                            .border(1.dp, ForgeGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Code,
-                            contentDescription = "Direct Storyboard / Script Input",
-                            tint = ForgeMint,
+                            contentDescription = "Direct Storyboard Input",
+                            tint = ForgeGold,
                             modifier = Modifier.size(17.dp)
                         )
                     }
                     Text(
-                        text = "Direct Storyboard / Script",
+                        text = "Direct Storyboard",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -913,32 +1126,30 @@ private fun DirectScriptInputCard(
                 Surface(
                     color = ForgeMint.copy(alpha = 0.14f),
                     shape = CircleShape,
-                    border = BorderStroke(0.8.dp, ForgeMint.copy(alpha = 0.35f))
+                    border = BorderStroke(0.8.dp, ForgeMint.copy(alpha = 0.4f))
                 ) {
                     Text(
                         text = summary,
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeMint,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Text(
-                text = "Paste scene JSON, HTML5/SVG animation code, or plain script in any language — renders with your selected TTS voice & MP4 export.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
-
+            // 1-Tap Toolbar: Import HTML | Auto-Paste (Gold) | Clear
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onImportFile,
-                    border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.65f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    border = BorderStroke(1.dp, StudioOutlineSpecular),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -950,38 +1161,72 @@ private fun DirectScriptInputCard(
                         tint = ForgeCyan,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "Import HTML / JSON / TXT",
+                        text = "Import HTML",
                         style = MaterialTheme.typography.labelMedium,
-                        color = ForgeCyan,
+                        color = Color(0xFFF4F6FA),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
 
                 OutlinedButton(
-                    onClick = onCopyTemplate,
-                    border = BorderStroke(1.dp, ForgeMint.copy(alpha = 0.65f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    onClick = onAutoPaste,
+                    border = BorderStroke(1.2.dp, ForgeGold.copy(alpha = 0.85f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = ForgeGold.copy(alpha = 0.14f),
+                        contentColor = ForgeGold
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("copy_json_template_button")
+                        .testTag("auto_paste_script_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy JSON Template",
-                        tint = ForgeMint,
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = "Auto-Paste from clipboard",
+                        tint = ForgeGold,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "Copy JSON Template",
+                        text = "Auto-Paste",
                         style = MaterialTheme.typography.labelMedium,
-                        color = ForgeMint,
+                        color = ForgeGold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onClear,
+                    enabled = scriptText.isNotEmpty(),
+                    border = BorderStroke(
+                        1.dp,
+                        if (scriptText.isNotEmpty()) StudioOutlineSpecular else StudioOutline
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("clear_direct_script_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Clear script",
+                        tint = if (scriptText.isNotEmpty()) TextSecondary else TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (scriptText.isNotEmpty()) TextSecondary else TextMuted,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -989,9 +1234,9 @@ private fun DirectScriptInputCard(
             OutlinedTextField(
                 value = scriptText,
                 onValueChange = onScriptChange,
-                label = { Text("JSON, Raw HTML/SVG, or Plain Script (Any Language)") },
+                label = { Text("JSON, Raw HTML/SVG, or Plain Script") },
                 placeholder = {
-                    Text("Paste {\"scenes\": [...]} JSON, <!DOCTYPE html>/<svg> bespoke animation code, OR plain script in English, Tagalog, or any language...")
+                    Text("Tap Auto-Paste or paste <!DOCTYPE html>/<svg>, {\"scenes\": [...]} JSON, or plain narration script...")
                 },
                 minLines = 6,
                 maxLines = 12,
@@ -1003,7 +1248,7 @@ private fun DirectScriptInputCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
@@ -1011,47 +1256,54 @@ private fun DirectScriptInputCard(
                     enabled = scriptText.isNotBlank(),
                     border = BorderStroke(
                         1.dp,
-                        if (scriptText.isNotBlank()) ForgeAmber.copy(alpha = 0.7f) else StudioOutline
+                        if (scriptText.isNotBlank()) ForgeGold.copy(alpha = 0.7f) else StudioOutlineSpecular.copy(alpha = 0.5f)
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
+                        .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("open_preview_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Slideshow,
                         contentDescription = "Preview storyboard",
-                        tint = if (scriptText.isNotBlank()) ForgeAmber else TextSecondary,
+                        tint = if (scriptText.isNotBlank()) ForgeGold else TextSecondary,
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Preview (360×640)",
+                        text = "Preview (${aspectRatio.shortLabel})",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (scriptText.isNotBlank()) ForgeAmber else TextSecondary
+                        color = if (scriptText.isNotBlank()) ForgeGold else TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
-                if (scriptText.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClear,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("clear_direct_script_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Clear direct script",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Clear Script",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                OutlinedButton(
+                    onClick = onCopyTemplate,
+                    border = BorderStroke(1.dp, StudioOutlineSpecular),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_json_template_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy JSON Template",
+                        tint = ForgeMint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Template",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ForgeMint,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -1059,7 +1311,9 @@ private fun DirectScriptInputCard(
 }
 
 @Composable
-private fun SceneVideoAttachmentsCard(
+private fun SceneClipsAccordionCard(
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     detectedSceneIds: List<Int>,
     selectedSceneId: Int,
     onSelectSceneId: (Int) -> Unit,
@@ -1069,32 +1323,35 @@ private fun SceneVideoAttachmentsCard(
     onRemoveClip: (Int) -> Unit,
     onClearAll: () -> Unit
 ) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "sceneClipsChevron"
+    )
     Card(
         colors = CardDefaults.cardColors(containerColor = StudioSurface),
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(ForgeCyan.copy(alpha = 0.5f), StudioOutline.copy(alpha = 0.8f))
-            )
-        ),
+        border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
         shape = MaterialTheme.shapes.large,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("scene_video_attachments_card")
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpand() }
+                    .minimumInteractiveComponentSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("accordion_scene_clips"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -1106,199 +1363,475 @@ private fun SceneVideoAttachmentsCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Videocam,
-                            contentDescription = "Scene Video Clips",
+                            contentDescription = "Scene Clips",
                             tint = ForgeCyan,
                             modifier = Modifier.size(17.dp)
                         )
                     }
                     Column {
                         Text(
-                            text = "Scene Video Clips (CCTV / B-Roll)",
+                            text = "Scene Clips (12fps)",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Extracts 12fps frames (640×360 JPEG) to tf_vid/ for smooth WebView playback",
+                            text = "Attach CCTV / MP4 B-roll clips per scene",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                if (attachedClips.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Surface(
-                        color = ForgeCyan.copy(alpha = 0.14f),
-                        shape = CircleShape,
-                        border = BorderStroke(0.8.dp, ForgeCyan.copy(alpha = 0.35f))
+                        color = if (attachedClips.isNotEmpty()) ForgeCyan.copy(alpha = 0.14f) else StudioSurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (attachedClips.isNotEmpty()) ForgeCyan.copy(alpha = 0.4f) else StudioOutlineSpecular
+                        )
                     ) {
                         Text(
-                            text = "${attachedClips.size} attached",
+                            text = if (attachedClips.isEmpty()) "0 Clips" else "${attachedClips.size} Attached",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ForgeCyan,
+                            color = if (attachedClips.isNotEmpty()) ForgeCyan else TextSecondary,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse Scene Clips" else "Expand Scene Clips",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation)
+                    )
                 }
             }
 
-            // Scene ID picker + stepper
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val chipIds = (detectedSceneIds + selectedSceneId).distinct().sorted()
-                    chipIds.forEach { sid ->
-                        val isSelected = sid == selectedSceneId
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSelectSceneId(sid) },
-                            label = {
-                                Text(
-                                    text = "Scene $sid",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ForgeCyan.copy(alpha = 0.2f),
-                                selectedLabelColor = ForgeCyan
-                            ),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("scene_video_target_chip_$sid")
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { onSelectSceneId((selectedSceneId - 1).coerceAtLeast(1)) },
-                    enabled = selectedSceneId > 1,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Remove,
-                        contentDescription = "Previous scene ID",
-                        tint = TextSecondary
-                    )
-                }
-                IconButton(
-                    onClick = { onSelectSceneId((selectedSceneId + 1).coerceAtMost(99)) },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Next scene ID",
-                        tint = ForgeCyan
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onAttachClipClick,
-                enabled = extractingSceneId == null,
-                border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.65f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("attach_scene_video_clip_button")
-            ) {
-                if (extractingSceneId != null) {
-                    CircularProgressIndicator(
-                        color = ForgeCyan,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Extracting Scene $extractingSceneId frames (12fps)...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ForgeCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.FileUpload,
-                        contentDescription = "Attach Scene Video Clip",
-                        tint = ForgeCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Attach Scene Video Clip (Scene $selectedSceneId)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = ForgeCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (attachedClips.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    attachedClips.sortedBy { it.sceneId }.forEach { clip ->
-                        Surface(
-                            color = StudioSurfaceElevated,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, StudioOutline),
-                            modifier = Modifier.fillMaxWidth()
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Scene #${clip.sceneId} • ${clip.displayName}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { onRemoveClip(clip.sceneId) },
+                            val chipIds = (detectedSceneIds + selectedSceneId).distinct().sorted()
+                            chipIds.forEach { sid ->
+                                val isSelected = sid == selectedSceneId
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectSceneId(sid) },
+                                    label = {
+                                        Text(
+                                            text = "Scene $sid",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ForgeCyan.copy(alpha = 0.2f),
+                                        selectedLabelColor = ForgeCyan
+                                    ),
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("remove_scene_video_${clip.sceneId}")
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scene_video_target_chip_$sid")
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onSelectSceneId((selectedSceneId - 1).coerceAtLeast(1)) },
+                            enabled = selectedSceneId > 1,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Remove,
+                                contentDescription = "Previous scene ID",
+                                tint = TextSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = { onSelectSceneId((selectedSceneId + 1).coerceAtMost(99)) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Next scene ID",
+                                tint = ForgeCyan
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onAttachClipClick,
+                        enabled = extractingSceneId == null,
+                        border = BorderStroke(1.dp, ForgeCyan.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("attach_scene_video_clip_button")
+                    ) {
+                        if (extractingSceneId != null) {
+                            CircularProgressIndicator(
+                                color = ForgeCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Extracting Scene $extractingSceneId (12fps)...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ForgeCyan,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.FileUpload,
+                                contentDescription = "Attach Scene Video Clip",
+                                tint = ForgeCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Attach MP4 Clip (Scene $selectedSceneId)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ForgeCyan,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (attachedClips.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            attachedClips.sortedBy { it.sceneId }.forEach { clip ->
+                                Surface(
+                                    color = StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Scene #${clip.sceneId} • ${clip.displayName}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { onRemoveClip(clip.sceneId) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("remove_scene_video_${clip.sceneId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Remove Scene ${clip.sceneId} video clip",
+                                                tint = TextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = onClearAll,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clear_scene_videos_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove Scene ${clip.sceneId} video clip",
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Clear attached scene videos",
                                         tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clear Clips", color = TextSecondary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasterAudioBgmAccordionCard(
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    selectedBgmMode: BgmSourceMode,
+    customBgmName: String,
+    onSelectBgmMode: (BgmSourceMode) -> Unit,
+    onImportBgm: () -> Unit,
+    onClearBgm: () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "masterAudioChevron"
+    )
+    val badgeSummary = when (selectedBgmMode) {
+        BgmSourceMode.NONE -> "BGM Off"
+        BgmSourceMode.DARK_HORROR_DRONE -> "Horror Drone"
+        BgmSourceMode.AMBIENT_LOFI_SYNTH -> "Lo-Fi Synth"
+        BgmSourceMode.CUSTOM_AUDIO -> customBgmName.ifBlank { "Custom" }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpand() }
+                    .minimumInteractiveComponentSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("accordion_master_audio"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ForgeGold.copy(alpha = 0.14f))
+                            .border(1.dp, ForgeGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        TextButton(
-                            onClick = onClearAll,
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = "Master Audio & BGM",
+                            tint = ForgeGold,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Master Audio & BGM",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "48kHz sidechain ducking (10% / 28%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = ForgeGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.8.dp, ForgeGold.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = badgeSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ForgeGold,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("clear_scene_videos_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Clear attached scene videos",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Clear Clips", color = TextSecondary)
+                                .widthIn(max = 110.dp)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse Master Audio" else "Expand Master Audio",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BgmSourceMode.entries.forEach { mode ->
+                        val isSelected = selectedBgmMode == mode
+                        val accentColor = when (mode) {
+                            BgmSourceMode.NONE -> TextSecondary
+                            BgmSourceMode.DARK_HORROR_DRONE -> ForgeGold
+                            BgmSourceMode.AMBIENT_LOFI_SYNTH -> ForgeCyan
+                            BgmSourceMode.CUSTOM_AUDIO -> ForgeMint
                         }
+                        val subtitleText = when (mode) {
+                            BgmSourceMode.CUSTOM_AUDIO -> customBgmName.ifBlank {
+                                "Uses your imported .mp3 / .wav track"
+                            }
+                            else -> mode.subtitle
+                        }
+                        Surface(
+                            color = if (isSelected) accentColor.copy(alpha = 0.10f) else StudioSurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) accentColor.copy(alpha = 0.75f) else StudioOutlineSpecular.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectBgmMode(mode) }
+                                .minimumInteractiveComponentSize()
+                                .testTag("bgm_option_${mode.storageKey}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { onSelectBgmMode(mode) },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = accentColor,
+                                        unselectedColor = TextSecondary
+                                    )
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (mode == BgmSourceMode.CUSTOM_AUDIO && customBgmName.isNotBlank()) {
+                                            ForgeMint
+                                        } else {
+                                            TextSecondary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (mode == BgmSourceMode.CUSTOM_AUDIO && customBgmName.isNotBlank()) {
+                                    IconButton(
+                                        onClick = onClearBgm,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("clear_custom_bgm_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Remove custom BGM",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onImportBgm,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("import_bgm_button"),
+                        border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.6f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = "Import custom BGM",
+                            tint = ForgeGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (customBgmName.isNotBlank()) {
+                                "Replace Custom BGM (.mp3 / .wav)"
+                            } else {
+                                "Import Custom BGM (.mp3 / .wav)"
+                            },
+                            color = ForgeGold,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1767,8 +2300,8 @@ private fun PipelineProgressCard(
 
 @Composable
 fun studioTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = ForgeCoral,
-    unfocusedBorderColor = StudioOutline,
+    focusedBorderColor = ForgeGold,
+    unfocusedBorderColor = StudioOutlineSpecular,
     focusedContainerColor = StudioSurfaceElevated,
-    unfocusedContainerColor = StudioObsidian.copy(alpha = 0.55f)
+    unfocusedContainerColor = StudioObsidian.copy(alpha = 0.85f)
 )

@@ -738,12 +738,15 @@ fun PreviewScreen(
                                                 lastAppliedTimingsKey = null
                                                 webViewReloadNonce++
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = ForgeCoral,
+                                                contentColor = Color(0xFF07080B)
+                                            ),
                                             modifier = Modifier.testTag("preview_reload_button")
                                         ) {
                                             Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Reload Preview")
+                                            Text("Reload Preview", fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1036,12 +1039,15 @@ private fun EmptyPreviewCard(onOpenStudioTab: () -> Unit) {
             )
             Button(
                 onClick = onOpenStudioTab,
-                colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ForgeCoral,
+                    contentColor = Color(0xFF07080B)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Text("Go to Studio", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Go to Studio", color = Color(0xFF07080B), fontWeight = FontWeight.Bold)
             }
         }
     }

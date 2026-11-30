@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,13 +8,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
@@ -129,7 +134,9 @@ class VideoGenerationService : Service() {
         const val MAX_BATCH_QUEUE_SIZE = 5
 
         private const val CHANNEL_ID = "toonforge_render_channel"
+        private const val COMPLETION_CHANNEL_ID = "toonforge_render_complete_heads_up"
         private const val NOTIFICATION_ID = 4201
+        private const val COMPLETION_NOTIFICATION_ID = 4202
 
         @JvmOverloads
         fun resolveSceneVoiceId(
@@ -715,6 +722,7 @@ class VideoGenerationService : Service() {
                     )
                 }
                 updateNotification(finalMsg, 100)
+                postRenderCompleteHeadsUpNotification(totalDone = totalDone, finalTotal = finalTotal)
             } else if (lastFailureMessage != null) {
                 DiagnosticLogBuffer.record("ERROR", lastFailureMessage, isError = true)
                 PipelineProgressBus.update { cur ->
@@ -773,7 +781,7 @@ class VideoGenerationService : Service() {
             }
             throw ce
         } finally {
-            stopForegroundCompat()
+            stopForegroundCompat(removeNotification = (lastSuccessResult != null && pendingFallbackPrompt == null && pendingSafe3dFallbackPrompt == null))
             stopSelf()
         }
     }
@@ -1370,7 +1378,7 @@ class VideoGenerationService : Service() {
                             style = style,
                             customBgmPcm44100Mono = customBgmPcm,
                             targetDurationMs = durationSec * 1000.0,
-                            alwaysTriggerSceneBoundarySfx = (directCustomHtmlDoc != null),
+                            alwaysTriggerSceneBoundarySfx = false,
                             loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS,
                             resolvedSfxPcmByTag48k = resolvedSfxPcmByTag48k,
                             sceneTransitionSwooshEnabled = settings.sceneTransitionSwooshEnabled,
@@ -2070,8 +2078,7 @@ class VideoGenerationService : Service() {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
-            val existing = manager.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     getString(R.string.notification_channel_name),
@@ -2081,6 +2088,72 @@ class VideoGenerationService : Service() {
                 }
                 manager.createNotificationChannel(channel)
             }
+            if (manager.getNotificationChannel(COMPLETION_CHANNEL_ID) == null) {
+                val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val completeChannel = NotificationChannel(
+                    COMPLETION_CHANNEL_ID,
+                    getString(R.string.notification_complete_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = getString(R.string.notification_complete_channel_desc)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 180L, 80L, 180L)
+                    enableLights(true)
+                    setSound(defaultSoundUri, audioAttrs)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(completeChannel)
+            }
+        }
+    }
+
+    private fun postRenderCompleteHeadsUpNotification(
+        totalDone: Int,
+        finalTotal: Int
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        runCatching {
+            ensureNotificationChannel()
+            val openGalleryIntent = Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_OPEN_GALLERY_TAB, true)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openGalleryPending = PendingIntent.getActivity(
+                this,
+                102,
+                openGalleryIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val bodyText = if (finalTotal > 1) {
+                "All $totalDone video(s) are ready in Gallery. Tap to preview."
+            } else {
+                "Your 1080p video is ready in Gallery. Tap to preview."
+            }
+            val headsUpNotification = NotificationCompat.Builder(this, COMPLETION_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("TWIS • Render Complete")
+                .setContentText(bodyText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(openGalleryPending)
+                .build()
+
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(COMPLETION_NOTIFICATION_ID, headsUpNotification)
         }
     }
 
@@ -2120,9 +2193,9 @@ class VideoGenerationService : Service() {
         }
     }
 
-    private fun stopForegroundCompat() {
+    private fun stopForegroundCompat(removeNotification: Boolean = false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_DETACH)
+            stopForeground(if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
         } else {
             @Suppress("DEPRECATION")
             stopForeground(true)

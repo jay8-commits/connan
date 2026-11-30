@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -362,6 +363,9 @@ fun CharacterSpriteManagerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -381,9 +385,11 @@ fun CharacterSpriteManagerCard(
                         )
                     }
                     Text(
-                        text = "Custom PNG Character Sprites",
+                        text = "Custom PNG Sprites",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
@@ -394,6 +400,9 @@ fun CharacterSpriteManagerCard(
                         text = "${customSpritePaths.size}/5 Active",
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeMint,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -600,10 +609,10 @@ fun CustomBgmCard(
                         )
                     }
                     Text(
-                        text = "Background Music & Sidechain",
+                        text = "Background Music",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -772,6 +781,9 @@ fun PronunciationDictionaryCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -791,14 +803,18 @@ fun PronunciationDictionaryCard(
                         )
                     }
                     Text(
-                        text = "TTS Pronunciation Dictionary",
+                        text = "Pronunciation Rules",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TextButton(
                     onClick = onResetDefaults,
-                    modifier = Modifier.testTag("reset_pronunciation_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reset_pronunciation_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -806,7 +822,7 @@ fun PronunciationDictionaryCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Defaults")
+                    Text("Defaults", maxLines = 1, softWrap = false)
                 }
             }
 

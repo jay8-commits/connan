@@ -9,13 +9,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val StudioDarkColorScheme = darkColorScheme(
-    primary = ForgeCoral,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF3A1C16),
-    onPrimaryContainer = Color(0xFFFFDAD0),
-    secondary = ForgeAmber,
-    onSecondary = Color(0xFF1D1600),
-    secondaryContainer = Color(0xFF33280B),
+    primary = ForgeGold,
+    onPrimary = StudioObsidian,
+    primaryContainer = Color(0xFF2B2210),
+    onPrimaryContainer = Color(0xFFFFE7B0),
+    secondary = ForgeGoldLight,
+    onSecondary = StudioObsidian,
+    secondaryContainer = Color(0xFF241D0F),
     onSecondaryContainer = Color(0xFFFFEAB3),
     tertiary = ForgeCyan,
     onTertiary = Color(0xFF001F2A),
@@ -27,8 +27,8 @@ private val StudioDarkColorScheme = darkColorScheme(
     onSurface = TextPrimary,
     surfaceVariant = StudioSurfaceElevated,
     onSurfaceVariant = TextSecondary,
-    outline = StudioOutline,
-    outlineVariant = StudioSurfaceHighlight,
+    outline = StudioOutlineSpecular,
+    outlineVariant = StudioOutline,
     error = ForgeCrimson,
     onError = Color.White
 )

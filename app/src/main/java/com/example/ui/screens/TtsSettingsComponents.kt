@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -178,7 +179,9 @@ fun TtsProviderSelectorCard(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Row(
@@ -189,7 +192,9 @@ fun TtsProviderSelectorCard(
                                         text = provider.displayName,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                                        color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     provider.badge?.let { badgeText ->
                                         Surface(
@@ -202,6 +207,8 @@ fun TtsProviderSelectorCard(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = accent,
                                                 fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                             )
                                         }
@@ -221,8 +228,10 @@ fun TtsProviderSelectorCard(
                                     Text(
                                         text = "ACTIVE",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.Black,
+                                        color = Color(0xFF07080B),
                                         fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
@@ -416,6 +425,9 @@ fun EdgeVoiceSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -437,7 +449,9 @@ fun EdgeVoiceSettingsCard(
                     Text(
                         text = "Edge Voice Settings",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
@@ -450,6 +464,8 @@ fun EdgeVoiceSettingsCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeCyan,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
@@ -570,6 +586,9 @@ fun PhoneVoiceSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -589,15 +608,20 @@ fun PhoneVoiceSettingsCard(
                         )
                     }
                     Text(
-                        text = "Phone Voice (Offline TTS)",
+                        text = "Phone Voice (Offline)",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 OutlinedButton(
                     onClick = onRefreshVoices,
                     enabled = !isLoading,
-                    modifier = Modifier.testTag("refresh_phone_voices_button")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("refresh_phone_voices_button")
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -609,7 +633,12 @@ fun PhoneVoiceSettingsCard(
                         )
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text("Scan", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "Scan",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
@@ -835,6 +864,9 @@ fun SecondarySpeakerMapCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -854,14 +886,18 @@ fun SecondarySpeakerMapCard(
                         )
                     }
                     Text(
-                        text = "Secondary Voice Speakers",
+                        text = "Secondary Speakers",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TextButton(
                     onClick = onResetDefaults,
-                    modifier = Modifier.testTag("reset_secondary_speakers_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reset_secondary_speakers_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -869,7 +905,7 @@ fun SecondarySpeakerMapCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Defaults")
+                    Text("Defaults", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -999,7 +1035,9 @@ fun AudioMasteringSettingsCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -1018,9 +1056,11 @@ fun AudioMasteringSettingsCard(
                     }
                     Column {
                         Text(
-                            text = "48 kHz Mastering & Niche Presets",
+                            text = "48 kHz Mastering",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "WSOLA pitch, 80 Hz HPF + 3 kHz EQ, RMS ducking & -1.0 dBFS limiter",
@@ -1038,6 +1078,8 @@ fun AudioMasteringSettingsCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeCyan,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }

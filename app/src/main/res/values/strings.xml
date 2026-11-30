@@ -9,6 +9,8 @@
     <string name="save_changes_btn">Save Changes</string>
     <string name="notification_channel_name">Video Generation</string>
     <string name="notification_channel_desc">Shows live progress while TWIS renders your animated video.</string>
+    <string name="notification_complete_channel_name">Render Complete Alerts</string>
+    <string name="notification_complete_channel_desc">Heads-up push alerts when your 1080p video finishes rendering.</string>
     <string name="empty_videos_title">No rendered videos yet</string>
     <string name="empty_videos_tip">Create your first animated video in the Studio tab and it will appear here in Movies/ToonForgeTagalog.</string>
 </resources>

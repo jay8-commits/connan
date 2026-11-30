@@ -148,14 +148,17 @@ fun ModelsScreen(
                             )
                         },
                         enabled = !isImporting,
-                        colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ForgeCoral,
+                            contentColor = Color(0xFF07080B)
+                        ),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("import_glb_button")
                     ) {
                         if (isImporting) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = Color(0xFF07080B),
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -163,12 +166,12 @@ fun ModelsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = Color(0xFF07080B),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import .glb", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("Import .glb", fontWeight = FontWeight.Bold, color = Color(0xFF07080B), maxLines = 1, softWrap = false)
                     }
                 }
 

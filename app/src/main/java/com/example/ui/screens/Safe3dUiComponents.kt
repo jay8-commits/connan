@@ -156,13 +156,17 @@ fun Safe3dSettingsCard(
                         text = "3D Mode",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = ForgeAmber
+                        color = ForgeAmber,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = "Active: ${resolvedTier.shortLabel}",
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeMint,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -860,6 +864,8 @@ private fun DoctorStatusBadge(status: Doctor3dStatus) {
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = color,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }

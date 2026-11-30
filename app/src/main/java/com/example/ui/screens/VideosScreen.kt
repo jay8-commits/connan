@@ -338,7 +338,10 @@ private fun SavedVideoCard(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("play_video_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = ForgeCoral)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ForgeCoral,
+                        contentColor = Color(0xFF07080B)
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
@@ -346,7 +349,7 @@ private fun SavedVideoCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Play MP4")
+                    Text("Play MP4", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
