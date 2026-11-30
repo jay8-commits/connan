@@ -22,6 +22,7 @@ import com.example.data.VideoGalleryRepository
 import com.example.llm.DirectStoryboardParser
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
+import com.example.model.BgmSourceMode
 import com.example.model.CaptionStylePreset
 import com.example.model.Doctor3dStatus
 import com.example.model.GenerationProgress
@@ -1296,7 +1297,7 @@ class VideoGenerationService : Service() {
                     timingsPerScene.add(synth.localWordTimings)
                 }
 
-                val customBgmPcm = if (settings.customBgmPath.isNotBlank()) {
+                val customBgmPcm = if (settings.bgmSourceMode == BgmSourceMode.CUSTOM_AUDIO && settings.customBgmPath.isNotBlank()) {
                     runCatching {
                         val bgmFile = File(settings.customBgmPath)
                         if (bgmFile.exists() && bgmFile.canRead()) {
@@ -1312,7 +1313,8 @@ class VideoGenerationService : Service() {
                 val requiredSfxCues = com.example.tts.SfxTimelineMixer.collectRequiredSfxCues(
                     scenes = scenes,
                     style = style,
-                    darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled
+                    darkAmbienceBedEnabled = settings.bgmSourceMode == BgmSourceMode.DARK_HORROR_DRONE,
+                    bgmSourceMode = settings.bgmSourceMode
                 )
                 val resolvedSfxPcmByTag48k: Map<String, FloatArray> = if (requiredSfxCues.isNotEmpty()) {
                     withContext(Dispatchers.IO) {
@@ -1372,9 +1374,10 @@ class VideoGenerationService : Service() {
                             loopTailPaddingMs = AudioPcmStitcher.SEAMLESS_LOOP_TAIL_MS,
                             resolvedSfxPcmByTag48k = resolvedSfxPcmByTag48k,
                             sceneTransitionSwooshEnabled = settings.sceneTransitionSwooshEnabled,
-                            darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled,
+                            darkAmbienceBedEnabled = settings.bgmSourceMode == BgmSourceMode.DARK_HORROR_DRONE,
                             voicePitchSemitones = settings.effectiveVoicePitchSemitones,
-                            silenceTailMs = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS
+                            silenceTailMs = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS,
+                            bgmSourceMode = settings.bgmSourceMode
                         )
                     }
                 }

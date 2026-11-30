@@ -4,6 +4,7 @@ import com.example.model.ActorAction
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.CameraMotion
 import com.example.model.SceneScript
 import com.example.model.StudioSettings
@@ -803,5 +804,181 @@ class AudioMastering48kTest {
         )
         assertEquals(Math.round(1.413 * sr).toInt(), padded.size)
         assertEquals(0.0f, padded.last(), 1e-6f)
+    }
+
+    @Test
+    fun `bgmSourceMode NONE produces zero BGM energy and isolates single active BGM source`() {
+        val sr = 48000
+        val sr44 = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        val silentVoice = ByteArray(sr44 * 2) // 1.0s digital silence
+        val horrorScenes = listOf(
+            makeScene(1, "Malalim na dilim at takot.", sfxCues = listOf("DARK_AMBIENCE")),
+            makeScene(2, "Walang tunog.")
+        )
+        val customBgmBytes = generateMono44100Pcm16(220.0, 2.0, amp = 0.7f)
+
+        // 1. BgmSourceMode.NONE must produce strictly zero audio even with DARK_SUSPENSE + DARK_AMBIENCE cue + customBgmBytes
+        val noneMastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentVoice, silentVoice),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = horrorScenes.map { it.tagalogNarration },
+            scenes = emptyList(), // isolate BGM layer check (no opening procedural SFX)
+            style = AnimationStyle.DARK_SUSPENSE,
+            customBgmPcm44100Mono = customBgmBytes,
+            voicePitchSemitones = 0.0f,
+            bgmSourceMode = BgmSourceMode.NONE
+        )
+        val noneShorts = ShortArray(noneMastered.summary.totalFrames.toInt() * 2)
+        ByteBuffer.wrap(noneMastered.pcm48000StereoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(noneShorts)
+        var maxNoneSample = 0
+        for (s in noneShorts) {
+            val a = abs(s.toInt())
+            if (a > maxNoneSample) maxNoneSample = a
+        }
+        assertEquals("BgmSourceMode.NONE must produce 0.0f BGM gain (all zero samples)", 0, maxNoneSample)
+
+        // 2. collectRequiredSfxCues respects BgmSourceMode (only DARK_HORROR_DRONE requests DARK_AMBIENCE)
+        assertFalse(
+            "NONE must not collect DARK_AMBIENCE cue",
+            "DARK_AMBIENCE" in SfxTimelineMixer.collectRequiredSfxCues(
+                horrorScenes, AnimationStyle.DARK_SUSPENSE, bgmSourceMode = BgmSourceMode.NONE
+            )
+        )
+        assertFalse(
+            "AMBIENT_LOFI_SYNTH must not collect DARK_AMBIENCE cue",
+            "DARK_AMBIENCE" in SfxTimelineMixer.collectRequiredSfxCues(
+                horrorScenes, AnimationStyle.DARK_SUSPENSE, bgmSourceMode = BgmSourceMode.AMBIENT_LOFI_SYNTH
+            )
+        )
+        assertFalse(
+            "CUSTOM_AUDIO must not collect DARK_AMBIENCE cue",
+            "DARK_AMBIENCE" in SfxTimelineMixer.collectRequiredSfxCues(
+                horrorScenes, AnimationStyle.DARK_SUSPENSE, bgmSourceMode = BgmSourceMode.CUSTOM_AUDIO
+            )
+        )
+        assertTrue(
+            "DARK_HORROR_DRONE must collect DARK_AMBIENCE cue even on PAPER_DIORAMA",
+            "DARK_AMBIENCE" in SfxTimelineMixer.collectRequiredSfxCues(
+                listOf(makeScene(1, "Normal text.")), AnimationStyle.PAPER_DIORAMA, bgmSourceMode = BgmSourceMode.DARK_HORROR_DRONE
+            )
+        )
+
+        // 3. Single active source verification: AMBIENT_LOFI_SYNTH ignores customBgmBytes when selected
+        val lofiMastered = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentVoice),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = listOf("Silent."),
+            scenes = emptyList(),
+            style = AnimationStyle.DARK_SUSPENSE,
+            customBgmPcm44100Mono = customBgmBytes,
+            voicePitchSemitones = 0.0f,
+            bgmSourceMode = BgmSourceMode.AMBIENT_LOFI_SYNTH
+        )
+        val lofiWithoutCustom = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentVoice),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = listOf("Silent."),
+            scenes = emptyList(),
+            style = AnimationStyle.DARK_SUSPENSE,
+            customBgmPcm44100Mono = null,
+            voicePitchSemitones = 0.0f,
+            bgmSourceMode = BgmSourceMode.AMBIENT_LOFI_SYNTH
+        )
+        assertArrayEquals(
+            "AMBIENT_LOFI_SYNTH must not mix custom BGM concurrently",
+            lofiWithoutCustom.pcm48000StereoBytes,
+            lofiMastered.pcm48000StereoBytes
+        )
+    }
+
+    @Test
+    fun `continuous BGM maintains phase continuity across scene cuts without resetting at cut timestamps`() {
+        val sr = 48000
+        val sr44 = AudioPcmStitcher.TARGET_SAMPLE_RATE
+        // Use a cut timestamp of 1.00125s (= 48,060 frames @ 48kHz).
+        // A 200 Hz sine wave has period 240 frames, so frame 48,060 is 1/4 cycle (sin = +1.0, derivative = 0),
+        // whereas resetting to sample 0 at the scene cut would jump abruptly back to sin(0) = 0.0!
+        val scene1DurSec = 1.00125
+        val scene2DurSec = 1.00125
+        val cutFrame = Math.round(scene1DurSec * sr).toInt() // 48,060
+
+        val silentScene = ByteArray((1.1 * sr44).roundToInt() * 2)
+        val continuous200HzBgm = generateMono44100Pcm16(200.0, 2.5, amp = 0.8f)
+
+        val multiSceneCustom = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(silentScene, silentScene),
+            localTimingsPerScene = listOf(emptyList(), emptyList()),
+            narrationPerScene = listOf("Scene 1.", "Scene 2."),
+            scenes = emptyList(),
+            customBgmPcm44100Mono = continuous200HzBgm,
+            voicePitchSemitones = 0.0f,
+            targetSceneDurationsSec = listOf(scene1DurSec, scene2DurSec),
+            bgmSourceMode = BgmSourceMode.CUSTOM_AUDIO
+        )
+        val singleSpanCustom = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+            decodedPcmPerScene = listOf(ByteArray((2.2 * sr44).roundToInt() * 2)),
+            localTimingsPerScene = listOf(emptyList()),
+            narrationPerScene = listOf("Single continuous."),
+            scenes = emptyList(),
+            customBgmPcm44100Mono = continuous200HzBgm,
+            voicePitchSemitones = 0.0f,
+            targetSceneDurationsSec = listOf(scene1DurSec + scene2DurSec),
+            bgmSourceMode = BgmSourceMode.CUSTOM_AUDIO
+        )
+        // Multi-scene output must be bit-identical to single continuous span across the scene cut!
+        assertArrayEquals(
+            "Custom BGM across scene cut must be bit-identical to continuous single-span timeline",
+            singleSpanCustom.pcm48000StereoBytes,
+            multiSceneCustom.pcm48000StereoBytes
+        )
+
+        fun extractLeft(mastered: com.example.tts.MasteredStereoAudioTimeline): FloatArray {
+            val outShorts = ShortArray(mastered.summary.contentFrames.toInt() * 2)
+            ByteBuffer.wrap(mastered.pcm48000StereoBytes, 0, outShorts.size * 2)
+                .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(outShorts)
+            return FloatArray(mastered.summary.contentFrames.toInt()) { i -> outShorts[i * 2] / 32768f }
+        }
+
+        val customLeft = extractLeft(multiSceneCustom)
+        val cutDeltaCustom = abs(customLeft[cutFrame] - customLeft[cutFrame - 1])
+        assertTrue(
+            "Custom BGM across scene cut frame $cutFrame must have smooth sample delta (< 0.01), got $cutDeltaCustom",
+            cutDeltaCustom < 0.01f
+        )
+
+        // Verify built-in Ambient Lo-Fi Synth and Dark Horror Drone are also bit-identical across scene cuts
+        // (and smooth across both the scene cut and the 2.857s 84 BPM bar chord transition)
+        for (mode in listOf(BgmSourceMode.AMBIENT_LOFI_SYNTH, BgmSourceMode.DARK_HORROR_DRONE)) {
+            val multi = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+                decodedPcmPerScene = listOf(silentScene, silentScene, silentScene),
+                localTimingsPerScene = listOf(emptyList(), emptyList(), emptyList()),
+                narrationPerScene = listOf("S1", "S2", "S3"),
+                scenes = emptyList(),
+                voicePitchSemitones = 0.0f,
+                targetSceneDurationsSec = listOf(1.00125, 1.950, 1.050),
+                bgmSourceMode = mode
+            )
+            val single = AudioPcmStitcher.masterScenesTo48kStereoPcm(
+                decodedPcmPerScene = listOf(ByteArray((4.2 * sr44).roundToInt() * 2)),
+                localTimingsPerScene = listOf(emptyList()),
+                narrationPerScene = listOf("All"),
+                scenes = emptyList(),
+                voicePitchSemitones = 0.0f,
+                targetSceneDurationsSec = listOf(1.00125 + 1.950 + 1.050),
+                bgmSourceMode = mode
+            )
+            assertArrayEquals(
+                "$mode across scene cuts must match single continuous timeline identically",
+                single.pcm48000StereoBytes,
+                multi.pcm48000StereoBytes
+            )
+            val left = extractLeft(multi)
+            val maxCutDelta = maxOf(
+                abs(left[cutFrame] - left[cutFrame - 1]),
+                abs(left[Math.round(2.95125 * sr).toInt()] - left[Math.round(2.95125 * sr).toInt() - 1])
+            )
+            assertTrue("$mode cut transition must have zero waveform jump (< 0.015), got $maxCutDelta", maxCutDelta < 0.015f)
+            assertTrue("$mode must have audible BGM energy", rms(left, sr, sr * 2) > 0.005)
+        }
     }
 }

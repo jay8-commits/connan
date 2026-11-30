@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import com.example.model.AnimationStyle
 import com.example.model.CameraMotion
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.HudWidget
 import com.example.model.SceneScript
 import com.example.model.StatusPill
@@ -412,7 +413,8 @@ object AudioPcmStitcher {
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
         silenceTailMs: Double = MASTER_SILENCE_TAIL_MS,
-        targetSceneDurationsSec: List<Double>? = null
+        targetSceneDurationsSec: List<Double>? = null,
+        bgmSourceMode: BgmSourceMode? = null
     ): MasteredStereoAudioTimeline = Audio48kStereoMaster.masterToBytes(
         decodedPcmPerScene = decodedPcmPerScene,
         localTimingsPerScene = localTimingsPerScene,
@@ -428,7 +430,8 @@ object AudioPcmStitcher {
         darkAmbienceBedEnabled = darkAmbienceBedEnabled,
         voicePitchSemitones = voicePitchSemitones,
         silenceTailMs = silenceTailMs,
-        targetSceneDurationsSec = targetSceneDurationsSec
+        targetSceneDurationsSec = targetSceneDurationsSec,
+        bgmSourceMode = bgmSourceMode
     )
 
     fun masterScenesTo48kStereoPcmStream(
@@ -447,7 +450,8 @@ object AudioPcmStitcher {
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
         silenceTailMs: Double = MASTER_SILENCE_TAIL_MS,
-        targetSceneDurationsSec: List<Double>? = null
+        targetSceneDurationsSec: List<Double>? = null,
+        bgmSourceMode: BgmSourceMode? = null
     ): MasteredStereoAudioSummary = Audio48kStereoMaster.masterToStream(
         outputStream = outputStream,
         decodedPcmPerScene = decodedPcmPerScene,
@@ -464,7 +468,8 @@ object AudioPcmStitcher {
         darkAmbienceBedEnabled = darkAmbienceBedEnabled,
         voicePitchSemitones = voicePitchSemitones,
         silenceTailMs = silenceTailMs,
-        targetSceneDurationsSec = targetSceneDurationsSec
+        targetSceneDurationsSec = targetSceneDurationsSec,
+        bgmSourceMode = bgmSourceMode
     )
 
     fun alignSceneSamplesToExactDurationFrames(

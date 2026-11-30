@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.CaptionStylePreset
 import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.Doctor3dReport
@@ -49,6 +50,7 @@ class SettingsDataStore(private val context: Context) {
         val SPRITE_STICKER_OUTLINE = booleanPreferencesKey("sprite_sticker_outline")
         val CUSTOM_BGM_PATH = stringPreferencesKey("custom_bgm_path")
         val CUSTOM_BGM_NAME = stringPreferencesKey("custom_bgm_name")
+        val BGM_SOURCE_MODE = stringPreferencesKey("bgm_source_mode")
         val PRONUNCIATION_DICT_JSON = stringPreferencesKey("pronunciation_dict_json")
         val TTS_BASE_URL = stringPreferencesKey("tts_base_url")
         val TTS_MODEL_ID = stringPreferencesKey("tts_model_id")
@@ -81,6 +83,16 @@ class SettingsDataStore(private val context: Context) {
         .catch { emit(emptyPreferences()) }
         .map { prefs ->
             runCatching {
+                val customBgmPath = prefs[Keys.CUSTOM_BGM_PATH] ?: ""
+                val customBgmName = prefs[Keys.CUSTOM_BGM_NAME] ?: ""
+                val storedBgmMode = BgmSourceMode.fromRaw(prefs[Keys.BGM_SOURCE_MODE])
+                val legacyDarkAmbience = prefs[Keys.DARK_AMBIENCE_BED_ENABLED]
+                    ?: AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED
+                val resolvedBgmMode = storedBgmMode ?: when {
+                    customBgmPath.isNotBlank() -> BgmSourceMode.CUSTOM_AUDIO
+                    legacyDarkAmbience -> BgmSourceMode.DARK_HORROR_DRONE
+                    else -> BgmSourceMode.AMBIENT_LOFI_SYNTH
+                }
                 StudioSettings(
                     elevenLabsKeys = parseElevenLabsKeys(prefs[Keys.ELEVENLABS_KEYS_JSON]),
                     selectedVoiceId = cleanCredential(prefs[Keys.SELECTED_VOICE_ID]).ifBlank { "N2IVS1w4EtoT3dr4eOWO" },
@@ -90,8 +102,9 @@ class SettingsDataStore(private val context: Context) {
                     directScriptText = prefs[Keys.DIRECT_SCRIPT_TEXT] ?: "",
                     customSpritePaths = parseSpritePaths(prefs[Keys.CUSTOM_SPRITE_PATHS_JSON]),
                     spriteStickerOutline = prefs[Keys.SPRITE_STICKER_OUTLINE] ?: true,
-                    customBgmPath = prefs[Keys.CUSTOM_BGM_PATH] ?: "",
-                    customBgmName = prefs[Keys.CUSTOM_BGM_NAME] ?: "",
+                    customBgmPath = customBgmPath,
+                    customBgmName = customBgmName,
+                    bgmSourceMode = resolvedBgmMode,
                     pronunciationDictionary = parsePronunciationDict(prefs[Keys.PRONUNCIATION_DICT_JSON]),
                     narrationSpeed = (prefs[Keys.NARRATION_SPEED] ?: 1.0f).coerceIn(0.85f, 1.15f),
                     ttsProvider = TtsProviderType.fromRaw(prefs[Keys.TTS_PROVIDER]),
@@ -110,8 +123,7 @@ class SettingsDataStore(private val context: Context) {
                     freesoundApiKey = cleanCredential(prefs[Keys.FREESOUND_API_KEY]),
                     sceneTransitionSwooshEnabled = prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED]
                         ?: AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
-                    darkAmbienceBedEnabled = prefs[Keys.DARK_AMBIENCE_BED_ENABLED]
-                        ?: AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+                    darkAmbienceBedEnabled = resolvedBgmMode == BgmSourceMode.DARK_HORROR_DRONE,
                     voicePitchSemitones = (
                         prefs[Keys.VOICE_PITCH_SEMITONES]
                             ?: AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES
@@ -244,6 +256,19 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.CUSTOM_BGM_PATH] = path
             prefs[Keys.CUSTOM_BGM_NAME] = displayName
+            if (path.isNotBlank()) {
+                prefs[Keys.BGM_SOURCE_MODE] = BgmSourceMode.CUSTOM_AUDIO.storageKey
+                prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = false
+            } else if (BgmSourceMode.fromRaw(prefs[Keys.BGM_SOURCE_MODE]) == BgmSourceMode.CUSTOM_AUDIO) {
+                prefs[Keys.BGM_SOURCE_MODE] = BgmSourceMode.AMBIENT_LOFI_SYNTH.storageKey
+            }
+        }
+    }
+
+    suspend fun setBgmSourceMode(mode: BgmSourceMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.BGM_SOURCE_MODE] = mode.storageKey
+            prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = (mode == BgmSourceMode.DARK_HORROR_DRONE)
         }
     }
 
@@ -403,6 +428,11 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setDarkAmbienceBedEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = enabled
+            prefs[Keys.BGM_SOURCE_MODE] = if (enabled) {
+                BgmSourceMode.DARK_HORROR_DRONE.storageKey
+            } else {
+                BgmSourceMode.AMBIENT_LOFI_SYNTH.storageKey
+            }
         }
     }
 
@@ -419,16 +449,23 @@ class SettingsDataStore(private val context: Context) {
     suspend fun applyAudioMasteringPreset(
         voicePitchSemitones: Float,
         sceneTransitionSwooshEnabled: Boolean,
-        darkAmbienceBedEnabled: Boolean
+        darkAmbienceBedEnabled: Boolean,
+        bgmSourceMode: BgmSourceMode? = null
     ) {
         val clamped = voicePitchSemitones.coerceIn(
             AudioMasteringPresets.MIN_VOICE_PITCH_SEMITONES,
             AudioMasteringPresets.MAX_VOICE_PITCH_SEMITONES
         )
+        val targetMode = bgmSourceMode ?: if (darkAmbienceBedEnabled) {
+            BgmSourceMode.DARK_HORROR_DRONE
+        } else {
+            BgmSourceMode.AMBIENT_LOFI_SYNTH
+        }
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.VOICE_PITCH_SEMITONES] = clamped
             prefs[Keys.SCENE_TRANSITION_SWOOSH_ENABLED] = sceneTransitionSwooshEnabled
             prefs[Keys.DARK_AMBIENCE_BED_ENABLED] = darkAmbienceBedEnabled
+            prefs[Keys.BGM_SOURCE_MODE] = targetMode.storageKey
         }
     }
 

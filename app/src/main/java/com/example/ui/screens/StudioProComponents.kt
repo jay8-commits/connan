@@ -48,10 +48,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ActorRole
+import com.example.model.BgmSourceMode
 import com.example.model.ImportedClipItem
 import com.example.model.ProductionMode
 import com.example.model.PronunciationEntry
@@ -539,7 +543,9 @@ fun CharacterSpriteManagerCard(
 
 @Composable
 fun CustomBgmCard(
+    selectedBgmMode: BgmSourceMode,
     customBgmName: String,
+    onSelectBgmMode: (BgmSourceMode) -> Unit,
     onImportBgm: (Uri) -> Unit,
     onClearBgm: () -> Unit,
     modifier: Modifier = Modifier
@@ -572,6 +578,9 @@ fun CustomBgmCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -593,7 +602,9 @@ fun CustomBgmCard(
                     Text(
                         text = "Background Music & Sidechain",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
@@ -604,51 +615,95 @@ fun CustomBgmCard(
                         text = "Ducking: 10% / 28%",
                         style = MaterialTheme.typography.labelSmall,
                         color = ForgeAmber,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Surface(
-                color = StudioSurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, StudioOutline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AudioFile,
-                            contentDescription = null,
-                            tint = if (customBgmName.isNotBlank()) ForgeMint else ForgeCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = customBgmName.ifBlank { "Built-in Ambient Lo-Fi Synth (84 BPM)" },
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BgmSourceMode.entries.forEach { mode ->
+                    val isSelected = selectedBgmMode == mode
+                    val accentColor = when (mode) {
+                        BgmSourceMode.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+                        BgmSourceMode.DARK_HORROR_DRONE -> ForgeCoral
+                        BgmSourceMode.AMBIENT_LOFI_SYNTH -> ForgeCyan
+                        BgmSourceMode.CUSTOM_AUDIO -> ForgeMint
                     }
-                    if (customBgmName.isNotBlank()) {
-                        IconButton(
-                            onClick = onClearBgm,
-                            modifier = Modifier.size(48.dp)
+                    val subtitleText = when (mode) {
+                        BgmSourceMode.CUSTOM_AUDIO -> customBgmName.ifBlank {
+                            "Uses your imported .mp3 / .wav track"
+                        }
+                        else -> mode.subtitle
+                    }
+                    Surface(
+                        color = if (isSelected) accentColor.copy(alpha = 0.10f) else StudioSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accentColor.copy(alpha = 0.75f) else StudioOutline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectBgmMode(mode) }
+                            .minimumInteractiveComponentSize()
+                            .testTag("bgm_option_${mode.storageKey}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Remove custom BGM",
-                                tint = MaterialTheme.colorScheme.error
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = { onSelectBgmMode(mode) },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = accentColor,
+                                    unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (mode == BgmSourceMode.CUSTOM_AUDIO && customBgmName.isNotBlank()) {
+                                        ForgeMint
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (mode == BgmSourceMode.CUSTOM_AUDIO && customBgmName.isNotBlank()) {
+                                IconButton(
+                                    onClick = onClearBgm,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("clear_custom_bgm_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove custom BGM",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -670,9 +725,15 @@ fun CustomBgmCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Import Custom BGM (.mp3 / .wav)",
+                    text = if (customBgmName.isNotBlank()) {
+                        "Replace Custom BGM (.mp3 / .wav)"
+                    } else {
+                        "Import Custom BGM (.mp3 / .wav)"
+                    },
                     color = ForgeAmber,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

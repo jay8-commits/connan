@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.example.model.AnimationStyle
+import com.example.model.BgmSourceMode
 import com.example.model.HudWidget
 import com.example.model.SceneScript
 import com.example.model.StatusPill
@@ -324,7 +325,8 @@ object SfxTimelineMixer {
     fun collectRequiredSfxCues(
         scenes: List<SceneScript>,
         style: AnimationStyle? = null,
-        darkAmbienceBedEnabled: Boolean = true
+        darkAmbienceBedEnabled: Boolean = true,
+        bgmSourceMode: BgmSourceMode? = null
     ): List<String> {
         val unique = LinkedHashSet<String>()
         for (scene in scenes) {
@@ -335,8 +337,15 @@ object SfxTimelineMixer {
                 }
             }
         }
-        if (shouldEnableDarkAmbience(scenes, style, darkAmbienceBedEnabled)) {
+        val includeDarkAmbience = when (bgmSourceMode) {
+            BgmSourceMode.DARK_HORROR_DRONE -> true
+            BgmSourceMode.NONE, BgmSourceMode.AMBIENT_LOFI_SYNTH, BgmSourceMode.CUSTOM_AUDIO -> false
+            null -> shouldEnableDarkAmbience(scenes, style, darkAmbienceBedEnabled)
+        }
+        if (includeDarkAmbience) {
             unique.add("DARK_AMBIENCE")
+        } else if (bgmSourceMode != null) {
+            unique.remove("DARK_AMBIENCE")
         }
         return unique.toList()
     }

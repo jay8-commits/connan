@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.PhoneTtsVoiceInfo
 import com.example.model.TtsProviderType
 import com.example.tts.EdgeTtsConstants
@@ -958,10 +959,9 @@ fun SecondarySpeakerMapCard(
 @Composable
 fun AudioMasteringSettingsCard(
     sceneTransitionSwooshEnabled: Boolean,
-    darkAmbienceBedEnabled: Boolean,
+    bgmSourceMode: BgmSourceMode,
     voicePitchSemitones: Float,
     onToggleSceneTransitionSwoosh: (Boolean) -> Unit,
-    onToggleDarkAmbienceBed: (Boolean) -> Unit,
     onVoicePitchChange: (Float) -> Unit,
     onVoicePitchCommit: (Float) -> Unit,
     onApplyHorrorDocuNoirPreset: () -> Unit,
@@ -970,11 +970,11 @@ fun AudioMasteringSettingsCard(
 ) {
     val isHorrorPreset = abs(voicePitchSemitones - AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES) < 0.02f &&
         sceneTransitionSwooshEnabled == AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED &&
-        darkAmbienceBedEnabled == AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED
+        bgmSourceMode == BgmSourceMode.DARK_HORROR_DRONE
 
     val isExplainerPreset = abs(voicePitchSemitones - AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES) < 0.02f &&
         sceneTransitionSwooshEnabled == AudioMasteringPresets.EXPLAINER_OTHER_SWOOSH_ENABLED &&
-        darkAmbienceBedEnabled == AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED
+        bgmSourceMode == BgmSourceMode.AMBIENT_LOFI_SYNTH
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -1124,46 +1124,6 @@ fun AudioMasteringSettingsCard(
                             checkedTrackColor = ForgeCyan
                         ),
                         modifier = Modifier.testTag("scene_transition_swoosh_switch")
-                    )
-                }
-            }
-
-            // Dark Ambience Bed toggle switch
-            Surface(
-                color = StudioSurfaceElevated,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, StudioOutline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleDarkAmbienceBed(!darkAmbienceBedEnabled) }
-                        .minimumInteractiveComponentSize()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Dark Ambience Bed",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Mix -26 dBFS atmospheric horror drone on suspense scenes",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = darkAmbienceBedEnabled,
-                        onCheckedChange = onToggleDarkAmbienceBed,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = ForgeCoral
-                        ),
-                        modifier = Modifier.testTag("dark_ambience_bed_switch")
                     )
                 }
             }

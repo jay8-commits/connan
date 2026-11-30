@@ -952,6 +952,42 @@ object AudioMasteringPresets {
     const val EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED = false
 }
 
+enum class BgmSourceMode(
+    val storageKey: String,
+    val label: String,
+    val subtitle: String
+) {
+    NONE(
+        storageKey = "none",
+        label = "None (Off)",
+        subtitle = "Disables BGM completely (0.0x gain)"
+    ),
+    DARK_HORROR_DRONE(
+        storageKey = "dark_horror_drone",
+        label = "Dark Horror Drone",
+        subtitle = "Built-in suspense / documentary atmospheric drone"
+    ),
+    AMBIENT_LOFI_SYNTH(
+        storageKey = "ambient_lofi_synth",
+        label = "Ambient Lo-Fi Synth",
+        subtitle = "Built-in 84 BPM chill synth progression"
+    ),
+    CUSTOM_AUDIO(
+        storageKey = "custom_audio",
+        label = "Custom Audio (.mp3 / .wav)",
+        subtitle = "Uses your imported background audio file"
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): BgmSourceMode? {
+            val clean = raw?.trim()?.lowercase() ?: return null
+            return entries.firstOrNull {
+                it.name.lowercase() == clean || it.storageKey == clean
+            }
+        }
+    }
+}
+
 data class StudioSettings(
     val elevenLabsKeys: List<ElevenLabsKeyEntry> = emptyList(),
     val selectedVoiceId: String = "N2IVS1w4EtoT3dr4eOWO",
@@ -963,6 +999,7 @@ data class StudioSettings(
     val spriteStickerOutline: Boolean = true,
     val customBgmPath: String = "",
     val customBgmName: String = "",
+    val bgmSourceMode: BgmSourceMode = BgmSourceMode.DARK_HORROR_DRONE,
     val pronunciationDictionary: List<PronunciationEntry> = emptyList(),
     val narrationSpeed: Float = 1.0f,
     val ttsProvider: TtsProviderType = TtsProviderType.ELEVEN_LABS,

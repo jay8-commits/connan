@@ -2,6 +2,7 @@ package com.example.tts
 
 import com.example.model.AnimationStyle
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.SceneScript
 import com.example.model.WordTiming
 import java.io.ByteArrayOutputStream
@@ -80,7 +81,8 @@ internal object Audio48kStereoMaster {
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
         silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS,
-        targetSceneDurationsSec: List<Double>? = null
+        targetSceneDurationsSec: List<Double>? = null,
+        bgmSourceMode: BgmSourceMode? = null
     ): MasteredStereoAudioTimeline {
         val baos = ByteArrayOutputStream()
         val summary = masterToStream(
@@ -99,7 +101,8 @@ internal object Audio48kStereoMaster {
             darkAmbienceBedEnabled = darkAmbienceBedEnabled,
             voicePitchSemitones = voicePitchSemitones,
             silenceTailMs = silenceTailMs,
-            targetSceneDurationsSec = targetSceneDurationsSec
+            targetSceneDurationsSec = targetSceneDurationsSec,
+            bgmSourceMode = bgmSourceMode
         )
         return MasteredStereoAudioTimeline(
             pcm48000StereoBytes = baos.toByteArray(),
@@ -123,7 +126,8 @@ internal object Audio48kStereoMaster {
         darkAmbienceBedEnabled: Boolean = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
         voicePitchSemitones: Float = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
         silenceTailMs: Double = AudioPcmStitcher.MASTER_SILENCE_TAIL_MS,
-        targetSceneDurationsSec: List<Double>? = null
+        targetSceneDurationsSec: List<Double>? = null,
+        bgmSourceMode: BgmSourceMode? = null
     ): MasteredStereoAudioSummary {
         val sampleRate = AudioPcmStitcher.MASTER_SAMPLE_RATE
         val channels = AudioPcmStitcher.MASTER_CHANNELS
@@ -255,20 +259,44 @@ internal object Audio48kStereoMaster {
         val actualSilenceTailMs = (silenceTailFrames.toDouble() / sampleRate.toDouble()) * 1000.0
         val totalFrames = contentFrames + silenceTailFrames.toLong()
 
-        // 3. Prepare BGM & SFX timeline at 48 kHz
-        val hasMixLayers = scenes.isNotEmpty() && contentFrames > 0L
-        val customBgm48k = if (hasMixLayers && customBgmPcm44100Mono != null && customBgmPcm44100Mono.size >= 4) {
-            pcm44100MonoBytesToFloat48k(customBgmPcm44100Mono).also {
-                AudioDeClickProcessor.removeDcOffsetInPlace(it)
+        // 3. Prepare continuous timeline BGM & SFX at 48 kHz (never restarts at scene cuts)
+        val hasSfxLayer = scenes.isNotEmpty() && contentFrames > 0L
+        val hasBgmLayer = if (bgmSourceMode != null) {
+            bgmSourceMode != BgmSourceMode.NONE && contentFrames > 0L
+        } else {
+            hasSfxLayer
+        }
+        val hasMixLayers = hasSfxLayer || hasBgmLayer
+
+        val allowCustomBgm = hasBgmLayer && when (bgmSourceMode) {
+            null, BgmSourceMode.CUSTOM_AUDIO -> true
+            BgmSourceMode.NONE, BgmSourceMode.DARK_HORROR_DRONE, BgmSourceMode.AMBIENT_LOFI_SYNTH -> false
+        }
+        val customBgm48k = if (allowCustomBgm && customBgmPcm44100Mono != null && customBgmPcm44100Mono.size >= 4) {
+            pcm44100MonoBytesToFloat48k(customBgmPcm44100Mono).also { bgm ->
+                AudioDeClickProcessor.removeDcOffsetInPlace(bgm)
+                if (bgm.size > 4800) {
+                    val loopFade = AudioDeClickProcessor.fadeSamplesForMs(sampleRate, AudioDeClickProcessor.SCENE_DECLICK_FADE_MS)
+                    AudioDeClickProcessor.applyCosineFadesInPlace(bgm, fadeInSamples = loopFade, fadeOutSamples = loopFade)
+                }
             }
         } else {
             null
         }
-        val useDarkAmbience = hasMixLayers && SfxTimelineMixer.shouldEnableDarkAmbience(
-            scenes = scenes,
-            style = style,
-            darkAmbienceBedEnabled = darkAmbienceBedEnabled
-        )
+        val useDarkAmbience = hasBgmLayer && when (bgmSourceMode) {
+            BgmSourceMode.DARK_HORROR_DRONE -> true
+            BgmSourceMode.NONE, BgmSourceMode.AMBIENT_LOFI_SYNTH, BgmSourceMode.CUSTOM_AUDIO -> false
+            null -> SfxTimelineMixer.shouldEnableDarkAmbience(
+                scenes = scenes,
+                style = style,
+                darkAmbienceBedEnabled = darkAmbienceBedEnabled
+            )
+        }
+        val useLoFiPad = hasBgmLayer && when (bgmSourceMode) {
+            BgmSourceMode.AMBIENT_LOFI_SYNTH -> true
+            BgmSourceMode.NONE, BgmSourceMode.DARK_HORROR_DRONE, BgmSourceMode.CUSTOM_AUDIO -> false
+            null -> customBgm48k == null && !useDarkAmbience
+        }
         val darkAmbienceLoop48k = if (useDarkAmbience) {
             SfxTimelineMixer.prepareDarkAmbienceLoop(
                 sampleRate = sampleRate,
@@ -277,7 +305,7 @@ internal object Audio48kStereoMaster {
         } else {
             FloatArray(0)
         }
-        val sfxSpans48k: List<ScheduledSfx48kSpan> = if (hasMixLayers) {
+        val sfxSpans48k: List<ScheduledSfx48kSpan> = if (hasSfxLayer) {
             val sfxEvents = SfxTimelineMixer.buildSfxTimeline(
                 scenes = scenes,
                 sceneStartMs = starts,
@@ -390,7 +418,7 @@ internal object Audio48kStereoMaster {
                 var busL = 0f
                 var busR = 0f
 
-                if (hasMixLayers) {
+                if (hasBgmLayer) {
                     val distToEnd = (contentFrames - 1L - gFrame).coerceAtLeast(0L)
                     val bgmEdgeFade = when {
                         gFrame < bgmFadeFrames -> gFrame.toFloat() / bgmFadeFrames.toFloat()
@@ -403,8 +431,8 @@ internal object Audio48kStereoMaster {
                         val bgmSample = customBgm48k[idxL] * bgmGain * bgmEdgeFade
                         busL += bgmSample
                         busR += bgmSample
-                    } else if (darkAmbienceLoop48k.isEmpty()) {
-                        // Warm stereo lo-fi pad
+                    } else if (useLoFiPad) {
+                        // Warm stereo lo-fi pad sampled continuously across totalTimelineSamples
                         val (padL, padR) = sampleLoFiStereoPad(gFrame, sampleRate)
                         busL += padL * bgmGain * bgmEdgeFade
                         busR += padR * bgmGain * bgmEdgeFade
@@ -555,24 +583,40 @@ internal object Audio48kStereoMaster {
         val t = globalFrame.toDouble() / sampleRate.toDouble()
         val beatDurationSec = 60.0 / 84.0
         val barDurationSec = beatDurationSec * 4.0
-        val chordIdx = ((t / barDurationSec) % 4.0).toInt().coerceIn(0, 3)
-        val chord = chords[chordIdx]
+        val barPos = t / barDurationSec
+        val barNum = barPos.toLong()
+        val chordIdx = (barNum % 4L).toInt().coerceIn(0, 3)
+        val prevChordIdx = (((barNum - 1L) % 4L).let { if (it < 0L) it + 4L else it }).toInt().coerceIn(0, 3)
+        val timeInBar = t - barNum * barDurationSec
         val beatPhase = (t / beatDurationSec) % 1.0
         val pulseEnv = 0.72 + 0.28 * sin(beatPhase * PI)
 
-        var padL = 0.0
-        var padR = 0.0
-        for (nIdx in chord.indices) {
-            val freq = chord[nIdx]
-            val panL = if (nIdx % 2 == 0) 0.22 else 0.16
-            val panR = if (nIdx % 2 == 0) 0.16 else 0.22
-            val osc = sin(2.0 * PI * freq * t)
-            val detuneL = sin(2.0 * PI * freq * 1.003 * t)
-            val detuneR = cos(2.0 * PI * freq * 0.997 * t)
-            padL += osc * panL + detuneL * 0.06
-            padR += osc * panR + detuneR * 0.06
+        fun evalChord(chord: DoubleArray): Pair<Float, Float> {
+            var padL = 0.0
+            var padR = 0.0
+            for (nIdx in chord.indices) {
+                val freq = chord[nIdx]
+                val panL = if (nIdx % 2 == 0) 0.22 else 0.16
+                val panR = if (nIdx % 2 == 0) 0.16 else 0.22
+                val osc = sin(2.0 * PI * freq * t)
+                val detuneL = sin(2.0 * PI * freq * 1.003 * t)
+                val detuneR = cos(2.0 * PI * freq * 0.997 * t)
+                padL += osc * panL + detuneL * 0.06
+                padR += osc * panR + detuneR * 0.06
+            }
+            val subBass = sin(2.0 * PI * (chord[0] * 0.5) * t) * 0.30 * pulseEnv
+            return ((padL * pulseEnv + subBass).toFloat()) to ((padR * pulseEnv + subBass).toFloat())
         }
-        val subBass = sin(2.0 * PI * (chord[0] * 0.5) * t) * 0.30 * pulseEnv
-        return ((padL * pulseEnv + subBass).toFloat()) to ((padR * pulseEnv + subBass).toFloat())
+
+        val (curL, curR) = evalChord(chords[chordIdx])
+        val crossfadeSec = 0.060
+        if (barNum > 0L && timeInBar < crossfadeSec) {
+            val alpha = (timeInBar / crossfadeSec).coerceIn(0.0, 1.0)
+            val wCur = (0.5 * (1.0 - cos(PI * alpha))).toFloat()
+            val wPrev = 1.0f - wCur
+            val (prevL, prevR) = evalChord(chords[prevChordIdx])
+            return (curL * wCur + prevL * wPrev) to (curR * wCur + prevR * wPrev)
+        }
+        return curL to curR
     }
 }

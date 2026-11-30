@@ -520,7 +520,9 @@ fun StudioScreen(
             }
 
             CustomBgmCard(
+                selectedBgmMode = settings.bgmSourceMode,
                 customBgmName = settings.customBgmName,
+                onSelectBgmMode = { viewModel.setBgmSourceMode(it) },
                 onImportBgm = { uri -> viewModel.importCustomBgm(uri) },
                 onClearBgm = { viewModel.clearCustomBgm() }
             )

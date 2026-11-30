@@ -827,10 +827,9 @@ fun SettingsScreen(
             // 4B. 48 kHz AUDIO MASTERING & NICHE PRESETS
             AudioMasteringSettingsCard(
                 sceneTransitionSwooshEnabled = settings.sceneTransitionSwooshEnabled,
-                darkAmbienceBedEnabled = settings.darkAmbienceBedEnabled,
+                bgmSourceMode = settings.bgmSourceMode,
                 voicePitchSemitones = voicePitchSemitones,
                 onToggleSceneTransitionSwoosh = { viewModel.setSceneTransitionSwooshEnabled(it) },
-                onToggleDarkAmbienceBed = { viewModel.setDarkAmbienceBedEnabled(it) },
                 onVoicePitchChange = { voicePitchSemitones = it },
                 onVoicePitchCommit = { viewModel.setVoicePitchSemitones(it) },
                 onApplyHorrorDocuNoirPreset = {
@@ -843,9 +842,11 @@ fun SettingsScreen(
                 }
             )
 
-            // 5. CUSTOM BGM AUDIO STUDIO
+            // 5. BACKGROUND MUSIC & SIDECHAIN SOURCE
             CustomBgmCard(
+                selectedBgmMode = settings.bgmSourceMode,
                 customBgmName = settings.customBgmName,
+                onSelectBgmMode = { viewModel.setBgmSourceMode(it) },
                 onImportBgm = { uri -> viewModel.importCustomBgm(uri) },
                 onClearBgm = { viewModel.clearCustomBgm() }
             )

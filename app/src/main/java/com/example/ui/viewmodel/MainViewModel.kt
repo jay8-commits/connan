@@ -20,6 +20,7 @@ import com.example.model.ActorAction
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.AudioMasteringPresets
+import com.example.model.BgmSourceMode
 import com.example.model.CameraMotion
 import com.example.model.CaptionStylePreset
 import com.example.model.CutawayStage
@@ -678,6 +679,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setBgmSourceMode(mode: BgmSourceMode) {
+        viewModelScope.launch {
+            settingsStore.setBgmSourceMode(mode)
+        }
+    }
+
     fun clearCustomBgm() {
         viewModelScope.launch {
             val oldPath = settings.value.customBgmPath
@@ -685,7 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (oldPath.isNotBlank()) {
                 withContext(Dispatchers.IO) { runCatching { File(oldPath).delete() } }
             }
-            showMessage("Restored built-in ambient lo-fi synth BGM")
+            showMessage("Removed custom BGM and switched to Ambient Lo-Fi Synth")
         }
     }
 
@@ -1738,9 +1745,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsStore.applyAudioMasteringPreset(
                 voicePitchSemitones = AudioMasteringPresets.HORROR_DOCU_NOIR_PITCH_SEMITONES,
                 sceneTransitionSwooshEnabled = AudioMasteringPresets.HORROR_DOCU_NOIR_SWOOSH_ENABLED,
-                darkAmbienceBedEnabled = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED
+                darkAmbienceBedEnabled = AudioMasteringPresets.HORROR_DOCU_NOIR_DARK_AMBIENCE_ENABLED,
+                bgmSourceMode = BgmSourceMode.DARK_HORROR_DRONE
             )
-            showMessage("Applied Horror / Docu Noir preset (-0.85 st, dark ambience ON)")
+            showMessage("Applied Horror / Docu Noir preset (-0.85 st, Dark Horror Drone)")
         }
     }
 
@@ -1749,9 +1757,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsStore.applyAudioMasteringPreset(
                 voicePitchSemitones = AudioMasteringPresets.EXPLAINER_OTHER_PITCH_SEMITONES,
                 sceneTransitionSwooshEnabled = AudioMasteringPresets.EXPLAINER_OTHER_SWOOSH_ENABLED,
-                darkAmbienceBedEnabled = AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED
+                darkAmbienceBedEnabled = AudioMasteringPresets.EXPLAINER_OTHER_DARK_AMBIENCE_ENABLED,
+                bgmSourceMode = BgmSourceMode.AMBIENT_LOFI_SYNTH
             )
-            showMessage("Applied Explainer / Other Niche preset (0.00 st, swooshes ON)")
+            showMessage("Applied Explainer / Other Niche preset (0.00 st, Ambient Lo-Fi Synth)")
         }
     }
 
