@@ -1,4 +1,4 @@
-package com.example.llm
+package com.example.script
 
 import com.example.model.ActorAction
 import com.example.model.ActorExpression

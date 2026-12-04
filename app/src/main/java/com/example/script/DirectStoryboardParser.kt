@@ -1,4 +1,4 @@
-package com.example.llm
+package com.example.script
 
 import com.example.model.ActorAction
 import com.example.model.ActorExpression
@@ -29,6 +29,7 @@ data class DirectParseResult(
 
 /**
  * Dual-format local storyboard parser for Direct Script Mode:
+ * - Custom HTML / SVG -> parsed cleanly with embedded `tfScenes` or storyboard metadata.
  * - JSON (`{...}` / `[...]`) -> cleanly parsed via [JsonSanitizer] with rich defaults for omitted optional keys.
  * - Plain Tagalog text -> zero-JSON fallback that splits into balanced ~12-18 word scenes with
  *   varied camera motion, varied character poses, alternating shot framing, and style-aware visual prompts.

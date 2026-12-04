@@ -24,7 +24,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.SettingsDataStore
 import com.example.data.VideoGalleryRepository
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.BgmSourceMode

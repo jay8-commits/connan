@@ -796,7 +796,7 @@ object MotionHtmlDirector {
     const cx = STAGE_W / 2;
 
     if (hasCustomSvg) {
-      // Tier 1: Bespoke LLM-generated self-contained SVG fills the stage unobstructed
+      // Tier 1: Bespoke self-contained SVG fills the stage unobstructed
       elBackdropImg.setAttribute("opacity", "0");
       elBackdropImg.removeAttribute("href");
       svgEl("rect", { x: -200, y: -200, width: STAGE_W + 400, height: STAGE_H + 400, fill: "#080B12" }, elBgFar);

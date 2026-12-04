@@ -1,6 +1,6 @@
 package com.example
 
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.AnimationStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

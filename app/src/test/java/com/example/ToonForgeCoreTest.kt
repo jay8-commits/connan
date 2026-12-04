@@ -4,10 +4,10 @@ import com.example.art.EnvironmentRenderer
 import com.example.art.MagicByteValidator
 import com.example.data.BuiltInPrompts
 import com.example.data.VideoGalleryRepository
-import com.example.llm.DirectStoryboardParser
-import com.example.llm.JsonSanitizer
-import com.example.llm.MalformedSceneJsonException
-import com.example.llm.TagalogNarrationValidator
+import com.example.script.DirectStoryboardParser
+import com.example.script.JsonSanitizer
+import com.example.script.MalformedSceneJsonException
+import com.example.script.TagalogNarrationValidator
 import com.example.net.PublicDohFallbackDns
 import com.example.net.SharedHttpClients
 import com.example.tts.ElevenLabsClient

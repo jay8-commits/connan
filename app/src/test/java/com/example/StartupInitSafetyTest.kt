@@ -2,7 +2,7 @@ package com.example
 
 import android.app.Application
 import com.example.data.BuiltInPrompts
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.GenerationProgress
 import com.example.model.PipelineStep
 import com.example.model.StudioSettings

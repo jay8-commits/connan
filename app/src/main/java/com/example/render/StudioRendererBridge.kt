@@ -21,8 +21,8 @@ import java.io.File
 
 /**
  * Bridges Kotlin storyboard timelines into the permanent offline GSAP + 2.5D Vector Canvas
- * engine (`assets/studio_renderer.html`). Never generates HTML/SVG via LLM—only injects
- * structured JSON episode choreography into the pre-bundled studio engine.
+ * engine (`assets/studio_renderer.html`). Directly injects structured JSON episode
+ * choreography into the pre-bundled studio engine.
  */
 object StudioRendererBridge {
 

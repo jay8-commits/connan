@@ -1,6 +1,6 @@
 package com.example
 
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.AnimationStyle
 import com.example.model.ProductionMode
 import com.example.model.Safe3dTier

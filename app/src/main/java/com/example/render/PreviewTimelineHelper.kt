@@ -1,7 +1,7 @@
 package com.example.render
 
 import android.content.Context
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.AnimationStyle
 import com.example.model.SceneScript
 import com.example.model.StoryNiche

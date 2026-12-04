@@ -1,4 +1,4 @@
-package com.example.llm
+package com.example.script
 
 object TagalogNarrationValidator {
 

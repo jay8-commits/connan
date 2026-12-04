@@ -15,7 +15,7 @@ import com.example.data.GlbAssetRepository
 import com.example.data.GlbModelAsset
 import com.example.data.SettingsDataStore
 import com.example.data.VideoGalleryRepository
-import com.example.llm.DirectStoryboardParser
+import com.example.script.DirectStoryboardParser
 import com.example.model.ActorAction
 import com.example.model.ActorRole
 import com.example.model.AnimationStyle

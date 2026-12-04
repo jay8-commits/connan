@@ -196,15 +196,15 @@ class ElevenLabsClient(
 
         val useV4Tags = isElevenV4Model(initialModelId)
         val cleanTagalogForSpeech = if (useV4Tags) {
-            com.example.llm.TagalogNarrationValidator.cleanPreservingAudioTags(rawTagalogNarration)
+            com.example.script.TagalogNarrationValidator.cleanPreservingAudioTags(rawTagalogNarration)
         } else {
-            com.example.llm.TagalogNarrationValidator.cleanForTts(rawTagalogNarration)
+            com.example.script.TagalogNarrationValidator.cleanForTts(rawTagalogNarration)
         }
-        com.example.llm.TagalogNarrationValidator.validateOrThrow(cleanTagalogForSpeech)
+        com.example.script.TagalogNarrationValidator.validateOrThrow(cleanTagalogForSpeech)
         val normalizedText = TagalogPhoneticNormalizer.sanitizeDigitsForTts(
             TagalogPhoneticNormalizer.normalize(cleanTagalogForSpeech, customDictionary)
         )
-        val cleanLegacyTagalog = com.example.llm.TagalogNarrationValidator.cleanForTts(rawTagalogNarration)
+        val cleanLegacyTagalog = com.example.script.TagalogNarrationValidator.cleanForTts(rawTagalogNarration)
         val normalizedLegacyText = if (useV4Tags) {
             TagalogPhoneticNormalizer.sanitizeDigitsForTts(
                 TagalogPhoneticNormalizer.normalize(cleanLegacyTagalog, customDictionary)
@@ -214,13 +214,13 @@ class ElevenLabsClient(
         }
         val normPrev = previousText?.takeIf { it.isNotBlank() && !useV4Tags }?.let {
             TagalogPhoneticNormalizer.normalize(
-                com.example.llm.TagalogNarrationValidator.cleanForTts(it),
+                com.example.script.TagalogNarrationValidator.cleanForTts(it),
                 customDictionary
             )
         }
         val normNext = nextText?.takeIf { it.isNotBlank() && !useV4Tags }?.let {
             TagalogPhoneticNormalizer.normalize(
-                com.example.llm.TagalogNarrationValidator.cleanForTts(it),
+                com.example.script.TagalogNarrationValidator.cleanForTts(it),
                 customDictionary
             )
         }

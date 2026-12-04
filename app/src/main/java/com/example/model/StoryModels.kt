@@ -110,9 +110,9 @@ enum class ProductionMode(
     val badge: String
 ) {
     FULL_AI_STORY(
-        title = "Full AI Story",
-        subtitle = "Script, AI diorama, animated puppets & voiceover",
-        badge = "AI STORY"
+        title = "Direct Story",
+        subtitle = "Script, 2.5D stage, animated puppets & voiceover",
+        badge = "DIRECT"
     ),
     CLIP_AUTO_EDITOR(
         title = "Clip + Auto-HUD",
