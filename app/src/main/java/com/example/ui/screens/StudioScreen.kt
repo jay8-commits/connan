@@ -155,6 +155,9 @@ fun StudioScreen(
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val glbModels by viewModel.glbModels.collectAsStateWithLifecycle()
     val extractingSceneVideoId by viewModel.extractingSceneVideoId.collectAsStateWithLifecycle()
+    val detectedVoices by viewModel.detectedVoices.collectAsStateWithLifecycle()
+    val phoneVoices by viewModel.phoneVoices.collectAsStateWithLifecycle()
+    val testingVoiceSlotId by viewModel.testingVoiceSlotId.collectAsStateWithLifecycle()
     var show3dDoctorDialog by remember { mutableStateOf(false) }
     var targetSceneVideoId by remember { mutableIntStateOf(1) }
 
@@ -636,6 +639,33 @@ fun StudioScreen(
                                 }
                             }
                         }
+
+                        ExtraCharacterVoicesCard(
+                            slots = settings.extraVoiceSlots,
+                            activeProvider = settings.ttsProvider,
+                            detectedElevenVoices = detectedVoices,
+                            phoneVoices = phoneVoices,
+                            testingSlotId = testingVoiceSlotId,
+                            collapsible = true,
+                            initiallyExpanded = false,
+                            onAddOneSlot = { viewModel.addExtraVoiceSlots(1) },
+                            onAddThreeSlots = { viewModel.addExtraVoiceSlots(3) },
+                            onUpdateLabel = { slotId, label -> viewModel.updateExtraVoiceSlotLabel(slotId, label) },
+                            onUpdateVoice = { slotId, provider, voice ->
+                                viewModel.updateExtraVoiceSlotVoice(slotId, provider, voice)
+                            },
+                            onAddSpeakers = { slotId, raw -> viewModel.addExtraVoiceSlotSpeakers(slotId, raw) },
+                            onRemoveSpeaker = { slotId, spk -> viewModel.removeExtraVoiceSlotSpeaker(slotId, spk) },
+                            onRemoveSlot = { slotId -> viewModel.removeExtraVoiceSlot(slotId) },
+                            onTestSlotVoice = { slotId, voice ->
+                                viewModel.testVoice(
+                                    providerOverride = settings.ttsProvider,
+                                    voiceOverride = voice,
+                                    speedOverride = settings.narrationSpeed,
+                                    slotKeyOverride = slotId
+                                )
+                            }
+                        )
                     }
                 }
 

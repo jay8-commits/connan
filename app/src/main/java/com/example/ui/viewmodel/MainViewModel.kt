@@ -26,6 +26,7 @@ import com.example.model.CaptionStylePreset
 import com.example.model.CutawayStage
 import com.example.model.CutawaySubject
 import com.example.model.EnvironmentTheme
+import com.example.model.ExtraVoiceSlot
 import com.example.model.GenerationProgress
 import com.example.model.HudWidget
 import com.example.model.ImportedClipItem
@@ -193,6 +194,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _testingVoiceProvider = MutableStateFlow<TtsProviderType?>(null)
     val testingVoiceProvider: StateFlow<TtsProviderType?> = _testingVoiceProvider.asStateFlow()
+
+    private val _testingVoiceSlotId = MutableStateFlow<String?>(null)
+    val testingVoiceSlotId: StateFlow<String?> = _testingVoiceSlotId.asStateFlow()
 
     private val _isRunning3dDoctor = MutableStateFlow(false)
     val isRunning3dDoctor: StateFlow<Boolean> = _isRunning3dDoctor.asStateFlow()
@@ -844,7 +848,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             captionStyleOverride = snapshot.captionStyle,
             burnCaptionsOverride = snapshot.burnCaptionsEnabled,
             exportSrtOverride = snapshot.exportSrtFileEnabled,
-            sceneVideoUris = snapshot.sceneVideoClips.associate { it.sceneId to it.uriString }
+            sceneVideoUris = snapshot.sceneVideoClips.associate { it.sceneId to it.uriString },
+            extraVoiceSlots = snapshot.extraVoiceSlots
         )
         val baseSummary = DirectStoryboardParser.estimatePreviewSummary(scriptDraft)
         val summary = "$baseSummary • ${selectedRatio.shortLabel} • ${snapshot.videoQuality.shortLabel} • ${snapshot.ttsProvider.displayName}"
@@ -1249,6 +1254,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addExtraVoiceSlots(count: Int = 1) {
+        viewModelScope.launch {
+            settingsStore.addExtraVoiceSlots(count)
+            val total = settingsStore.getSnapshot().extraVoiceSlots.size
+            showMessage(
+                if (count > 1) {
+                    "Added $count character voice slots ($total extra active)"
+                } else {
+                    "Added Character ${total + 2} voice slot"
+                }
+            )
+        }
+    }
+
+    fun updateExtraVoiceSlotLabel(slotId: String, label: String) {
+        viewModelScope.launch {
+            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
+            settingsStore.updateExtraVoiceSlot(slot.copy(label = label))
+        }
+    }
+
+    fun updateExtraVoiceSlotVoice(slotId: String, provider: TtsProviderType, voice: String) {
+        viewModelScope.launch {
+            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
+            val updated = when (provider) {
+                TtsProviderType.ELEVEN_LABS -> slot.copy(elevenLabsVoiceId = voice)
+                TtsProviderType.EDGE_VOICE -> slot.copy(edgeVoice = voice)
+                TtsProviderType.PHONE_VOICE -> slot.copy(phoneVoice = voice)
+            }
+            settingsStore.updateExtraVoiceSlot(updated)
+        }
+    }
+
+    fun addExtraVoiceSlotSpeakers(slotId: String, rawNames: String) {
+        val tokens = rawSpeakersToTokens(rawNames)
+        if (tokens.isEmpty()) return
+        viewModelScope.launch {
+            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
+            settingsStore.updateExtraVoiceSlot(
+                slot.copy(speakerNames = slot.speakerNames + tokens)
+            )
+        }
+    }
+
+    fun removeExtraVoiceSlotSpeaker(slotId: String, speakerName: String) {
+        viewModelScope.launch {
+            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
+            settingsStore.updateExtraVoiceSlot(
+                slot.copy(
+                    speakerNames = slot.speakerNames.filterNot {
+                        it.equals(speakerName.trim(), ignoreCase = true)
+                    }
+                )
+            )
+        }
+    }
+
+    fun removeExtraVoiceSlot(slotId: String) {
+        viewModelScope.launch {
+            if (_testingVoiceSlotId.value == slotId) {
+                stopVoiceTest()
+            }
+            settingsStore.removeExtraVoiceSlot(slotId)
+        }
+    }
+
+    private fun rawSpeakersToTokens(rawNames: String): List<String> =
+        rawNames.split(',', ';', '\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
     fun refreshPhoneVoices() {
         if (_isLoadingPhoneVoices.value) return
         viewModelScope.launch {
@@ -1284,32 +1360,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         activeTestTrack = null
         _testingVoiceProvider.value = null
+        _testingVoiceSlotId.value = null
     }
 
     fun testVoice(
         providerOverride: TtsProviderType? = null,
         voiceOverride: String? = null,
-        speedOverride: Float? = null
+        speedOverride: Float? = null,
+        slotKeyOverride: String? = null
     ) {
         val currentTesting = _testingVoiceProvider.value
+        val currentSlot = _testingVoiceSlotId.value
         if (currentTesting != null) {
             stopVoiceTest()
-            if (providerOverride == null || currentTesting == providerOverride) {
+            val sameTarget = (providerOverride == null || currentTesting == providerOverride) &&
+                currentSlot == slotKeyOverride
+            if (sameTarget) {
                 return
             }
         }
 
         val snap = settings.value
         val providerType = providerOverride ?: snap.ttsProvider
-        val chosenVoice = voiceOverride?.trim()?.takeIf { it.isNotEmpty() } ?: when (providerType) {
-            TtsProviderType.ELEVEN_LABS -> snap.effectiveVoiceId
-            TtsProviderType.EDGE_VOICE -> snap.effectiveEdgePrimaryVoice
-            TtsProviderType.PHONE_VOICE -> snap.effectivePhonePrimaryVoice
+        val cleanedOverride = voiceOverride?.trim().orEmpty()
+        if (slotKeyOverride != null && cleanedOverride.isEmpty()) {
+            showMessage("Select or paste a voice for this character first.")
+            return
+        }
+        val chosenVoice = cleanedOverride.ifEmpty {
+            when (providerType) {
+                TtsProviderType.ELEVEN_LABS -> snap.effectiveVoiceId
+                TtsProviderType.EDGE_VOICE -> snap.effectiveEdgePrimaryVoice
+                TtsProviderType.PHONE_VOICE -> snap.effectivePhonePrimaryVoice
+            }
         }
         val speed = speedOverride ?: snap.narrationSpeed
 
         voiceTestJob = viewModelScope.launch {
             _testingVoiceProvider.value = providerType
+            _testingVoiceSlotId.value = slotKeyOverride
             val tempDir = File(appContext.cacheDir, "twis_voice_test_${System.currentTimeMillis()}").apply {
                 mkdirs()
             }
@@ -1366,8 +1455,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("${providerType.displayName} test failed: ${e.message ?: "Unknown error"}")
             } finally {
                 runCatching { tempDir.deleteRecursively() }
-                if (_testingVoiceProvider.value == providerType) {
+                if (_testingVoiceProvider.value == providerType && _testingVoiceSlotId.value == slotKeyOverride) {
                     _testingVoiceProvider.value = null
+                    _testingVoiceSlotId.value = null
                 }
             }
         }

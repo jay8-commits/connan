@@ -108,7 +108,8 @@ data class RenderBatchItem(
     val safe3dTierOverride: Safe3dTier? = null,
     val burnCaptionsOverride: Boolean? = null,
     val exportSrtOverride: Boolean? = null,
-    val sceneVideoUris: Map<Int, String> = emptyMap()
+    val sceneVideoUris: Map<Int, String> = emptyMap(),
+    val extraVoiceSlots: List<com.example.model.ExtraVoiceSlot> = emptyList()
 )
 
 class VideoGenerationService : Service() {
@@ -138,17 +139,31 @@ class VideoGenerationService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val COMPLETION_NOTIFICATION_ID = 4202
 
+        fun buildExtraVoiceBindings(
+            slots: List<com.example.model.ExtraVoiceSlot>,
+            provider: TtsProviderType
+        ): List<Pair<Collection<String>, String>> =
+            slots.map { slot ->
+                val triggers = (slot.speakerNames + slot.label.trim())
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                triggers to slot.effectiveVoiceFor(provider)
+            }
+
         @JvmOverloads
         fun resolveSceneVoiceId(
             speaker: String?,
             voiceIdRat: String,
             voiceIdCat: String,
-            secondarySpeakers: Collection<String> = DEFAULT_SECONDARY_SPEAKERS
+            secondarySpeakers: Collection<String> = DEFAULT_SECONDARY_SPEAKERS,
+            extraVoiceBindings: List<Pair<Collection<String>, String>> = emptyList()
         ): String = TtsTextUtils.resolveVoiceForSpeaker(
             speaker = speaker,
             primaryVoice = voiceIdRat,
             secondaryVoice = voiceIdCat,
-            secondarySpeakers = secondarySpeakers
+            secondarySpeakers = secondarySpeakers,
+            extraVoiceBindings = extraVoiceBindings
         )
 
         fun serializeBatchItemsToJson(items: List<RenderBatchItem>): String {
@@ -195,6 +210,12 @@ class VideoGenerationService : Service() {
                                         }
                                     }
                                 }
+                            )
+                        }
+                        if (item.extraVoiceSlots.isNotEmpty()) {
+                            put(
+                                "extra_voice_slots",
+                                com.example.model.ExtraVoiceSlot.toJsonArray(item.extraVoiceSlots)
                             )
                         }
                     }
@@ -257,6 +278,9 @@ class VideoGenerationService : Service() {
                                 }
                             }
                         }
+                        val extraVoiceSlots = com.example.model.ExtraVoiceSlot.fromJsonArray(
+                            obj.optJSONArray("extra_voice_slots")
+                        )
                         add(
                             RenderBatchItem(
                                 topic = obj.optString("topic", "").trim(),
@@ -276,7 +300,8 @@ class VideoGenerationService : Service() {
                                 safe3dTierOverride = safe3dOverride,
                                 burnCaptionsOverride = burnCaptionsOverride,
                                 exportSrtOverride = exportSrtOverride,
-                                sceneVideoUris = sceneVideoUris
+                                sceneVideoUris = sceneVideoUris,
+                                extraVoiceSlots = extraVoiceSlots
                             )
                         )
                     }
@@ -865,7 +890,8 @@ class VideoGenerationService : Service() {
                 safe3dTierOverride = suggestedTier,
                 burnCaptionsOverride = activeBurnCaptions,
                 exportSrtOverride = activeExportSrt,
-                sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
+                sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap(),
+                extraVoiceSlots = batchItemForRetry?.extraVoiceSlots ?: emptyList()
             )
             val retryItem = baseItem.copy(safe3dTierOverride = suggestedTier)
             return Safe3dFallbackPrompt(
@@ -971,7 +997,8 @@ class VideoGenerationService : Service() {
                     captionStyleOverride = activeCaptionStyle,
                     burnCaptionsOverride = activeBurnCaptions,
                     exportSrtOverride = activeExportSrt,
-                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
+                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap(),
+                    extraVoiceSlots = batchItemForRetry?.extraVoiceSlots ?: emptyList()
                 )
                 val alts = TtsProviderType.entries.filter { it != activeProviderType }.let { list ->
                     if (preferPhoneFirst) {
@@ -1207,6 +1234,12 @@ class VideoGenerationService : Service() {
                     TtsProviderType.EDGE_VOICE -> settings.effectiveEdgePrimaryVoice to settings.effectiveEdgeSecondaryVoice
                     TtsProviderType.PHONE_VOICE -> settings.effectivePhonePrimaryVoice to settings.effectivePhoneSecondaryVoice
                 }
+                val activeExtraVoiceSlots = batchItemForRetry?.extraVoiceSlots?.takeIf { it.isNotEmpty() }
+                    ?: settings.extraVoiceSlots
+                val extraVoiceBindings = buildExtraVoiceBindings(
+                    slots = activeExtraVoiceSlots,
+                    provider = activeProviderType
+                )
                 val ttsProvider: TtsProvider = when (activeProviderType) {
                     TtsProviderType.ELEVEN_LABS -> ElevenLabsTtsProvider(
                         client = ElevenLabsClient(applicationContext),
@@ -1242,7 +1275,8 @@ class VideoGenerationService : Service() {
                         speaker = scene.speaker,
                         voiceIdRat = primaryVoice,
                         voiceIdCat = secondaryVoice,
-                        secondarySpeakers = settings.secondarySpeakerNames
+                        secondarySpeakers = settings.secondarySpeakerNames,
+                        extraVoiceBindings = extraVoiceBindings
                     )
                     val pcm44100Mono: ByteArray
                     val synth = try {
@@ -1419,7 +1453,8 @@ class VideoGenerationService : Service() {
                     captionStyleOverride = activeCaptionStyle,
                     burnCaptionsOverride = activeBurnCaptions,
                     exportSrtOverride = activeExportSrt,
-                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: settings.sceneVideoClips.associate { it.sceneId to it.uriString }
+                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: settings.sceneVideoClips.associate { it.sceneId to it.uriString },
+                    extraVoiceSlots = activeExtraVoiceSlots
                 )
                 val initialCp = RenderCheckpoint(
                     title = topic,
@@ -1980,7 +2015,8 @@ class VideoGenerationService : Service() {
                                     captionStyleOverride = activeCaptionStyle,
                                     burnCaptionsOverride = activeBurnCaptions,
                                     exportSrtOverride = activeExportSrt,
-                                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap()
+                                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap(),
+                                    extraVoiceSlots = batchItemForRetry?.extraVoiceSlots ?: emptyList()
                                 )).copy(safe3dTierOverride = suggested)
                             ) + remainingBatchItems
                         )

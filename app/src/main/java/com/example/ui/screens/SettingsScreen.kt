@@ -121,6 +121,7 @@ fun SettingsScreen(
     val isLoadingPhoneVoices by viewModel.isLoadingPhoneVoices.collectAsStateWithLifecycle()
     val phoneVoiceLoadError by viewModel.phoneVoiceLoadError.collectAsStateWithLifecycle()
     val testingVoiceProvider by viewModel.testingVoiceProvider.collectAsStateWithLifecycle()
+    val testingVoiceSlotId by viewModel.testingVoiceSlotId.collectAsStateWithLifecycle()
     val isRunning3dDoctor by viewModel.isRunning3dDoctor.collectAsStateWithLifecycle()
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val sfxCacheStats by viewModel.sfxCacheStats.collectAsStateWithLifecycle()
@@ -724,7 +725,7 @@ fun SettingsScreen(
                             )
 
                             TestVoiceButton(
-                                isTesting = testingVoiceProvider == TtsProviderType.ELEVEN_LABS,
+                                isTesting = testingVoiceProvider == TtsProviderType.ELEVEN_LABS && testingVoiceSlotId == null,
                                 accentColor = ForgeAmber,
                                 onClick = {
                                     viewModel.testVoice(
@@ -768,7 +769,7 @@ fun SettingsScreen(
                         primaryVoice = edgePrimaryVoiceInput,
                         secondaryVoice = edgeSecondaryVoiceInput,
                         narrationSpeed = narrationSpeed,
-                        isTesting = testingVoiceProvider == TtsProviderType.EDGE_VOICE,
+                        isTesting = testingVoiceProvider == TtsProviderType.EDGE_VOICE && testingVoiceSlotId == null,
                         onPrimaryVoiceChange = { v ->
                             edgePrimaryVoiceInput = v
                             viewModel.setEdgePrimaryVoice(v)
@@ -797,7 +798,7 @@ fun SettingsScreen(
                         primaryVoice = settings.effectivePhonePrimaryVoice,
                         secondaryVoice = settings.effectivePhoneSecondaryVoice,
                         narrationSpeed = narrationSpeed,
-                        isTesting = testingVoiceProvider == TtsProviderType.PHONE_VOICE,
+                        isTesting = testingVoiceProvider == TtsProviderType.PHONE_VOICE && testingVoiceSlotId == null,
                         onRefreshVoices = { viewModel.refreshPhoneVoices() },
                         onSelectPrimaryVoice = { viewModel.setPhonePrimaryVoice(it) },
                         onSelectSecondaryVoice = { viewModel.setPhoneSecondaryVoice(it) },
@@ -813,6 +814,32 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // 2B. EXTRA CHARACTER VOICES (Unlimited / Quick +3)
+            ExtraCharacterVoicesCard(
+                slots = settings.extraVoiceSlots,
+                activeProvider = settings.ttsProvider,
+                detectedElevenVoices = detectedVoices,
+                phoneVoices = phoneVoices,
+                testingSlotId = testingVoiceSlotId,
+                onAddOneSlot = { viewModel.addExtraVoiceSlots(1) },
+                onAddThreeSlots = { viewModel.addExtraVoiceSlots(3) },
+                onUpdateLabel = { slotId, label -> viewModel.updateExtraVoiceSlotLabel(slotId, label) },
+                onUpdateVoice = { slotId, provider, voice ->
+                    viewModel.updateExtraVoiceSlotVoice(slotId, provider, voice)
+                },
+                onAddSpeakers = { slotId, raw -> viewModel.addExtraVoiceSlotSpeakers(slotId, raw) },
+                onRemoveSpeaker = { slotId, spk -> viewModel.removeExtraVoiceSlotSpeaker(slotId, spk) },
+                onRemoveSlot = { slotId -> viewModel.removeExtraVoiceSlot(slotId) },
+                onTestSlotVoice = { slotId, voice ->
+                    viewModel.testVoice(
+                        providerOverride = settings.ttsProvider,
+                        voiceOverride = voice,
+                        speedOverride = narrationSpeed,
+                        slotKeyOverride = slotId
+                    )
+                }
+            )
 
             // 3. VIDEO QUALITY & CAPTION STYLE PRESETS
             VideoQualityAndCaptionSettingsCard(

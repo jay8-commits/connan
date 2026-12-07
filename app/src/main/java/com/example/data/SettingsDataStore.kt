@@ -17,6 +17,7 @@ import com.example.model.DEFAULT_SECONDARY_SPEAKERS
 import com.example.model.Doctor3dReport
 import com.example.model.Doctor3dStatus
 import com.example.model.ElevenLabsKeyEntry
+import com.example.model.ExtraVoiceSlot
 import com.example.model.PronunciationEntry
 import com.example.model.Safe3dMode
 import com.example.model.Safe3dTier
@@ -61,6 +62,7 @@ class SettingsDataStore(private val context: Context) {
         val PHONE_PRIMARY_VOICE = stringPreferencesKey("phone_primary_voice")
         val PHONE_SECONDARY_VOICE = stringPreferencesKey("phone_secondary_voice")
         val SECONDARY_SPEAKERS_JSON = stringPreferencesKey("secondary_speakers_json")
+        val EXTRA_VOICE_SLOTS_JSON = stringPreferencesKey("extra_voice_slots_json")
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val CAPTION_STYLE = stringPreferencesKey("caption_style")
         val SAFE_3D_MODE = stringPreferencesKey("safe_3d_mode")
@@ -115,6 +117,7 @@ class SettingsDataStore(private val context: Context) {
                     phonePrimaryVoice = cleanCredential(prefs[Keys.PHONE_PRIMARY_VOICE]),
                     phoneSecondaryVoice = cleanCredential(prefs[Keys.PHONE_SECONDARY_VOICE]),
                     secondarySpeakerNames = parseSecondarySpeakers(prefs[Keys.SECONDARY_SPEAKERS_JSON]),
+                    extraVoiceSlots = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON]),
                     videoQuality = VideoQualityPreset.fromRaw(prefs[Keys.VIDEO_QUALITY]),
                     captionStyle = CaptionStylePreset.fromRaw(prefs[Keys.CAPTION_STYLE]),
                     safe3dMode = Safe3dMode.fromRaw(prefs[Keys.SAFE_3D_MODE]),
@@ -341,6 +344,66 @@ class SettingsDataStore(private val context: Context) {
     suspend fun resetSecondarySpeakers() {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SECONDARY_SPEAKERS_JSON] = serializeSecondarySpeakers(DEFAULT_SECONDARY_SPEAKERS)
+        }
+    }
+
+    suspend fun setExtraVoiceSlots(slots: List<ExtraVoiceSlot>) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(slots).toString()
+        }
+    }
+
+    suspend fun addExtraVoiceSlots(count: Int = 1) {
+        val safeCount = count.coerceIn(1, 20)
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON]).toMutableList()
+            repeat(safeCount) {
+                val charIndex = current.size + 3
+                val uniqueId = "extra_${System.currentTimeMillis()}_${charIndex}_${current.size}"
+                val defaultTag = "character$charIndex"
+                current.add(
+                    ExtraVoiceSlot(
+                        id = uniqueId,
+                        label = "Character $charIndex",
+                        speakerNames = listOf(defaultTag)
+                    )
+                )
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(current).toString()
+        }
+    }
+
+    suspend fun updateExtraVoiceSlot(updated: ExtraVoiceSlot) {
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+            val next = current.map { slot ->
+                if (slot.id == updated.id) {
+                    updated.copy(
+                        label = updated.label.trim().ifBlank { slot.label },
+                        speakerNames = ExtraVoiceSlot.normalizeSpeakerTags(updated.speakerNames),
+                        elevenLabsVoiceId = cleanCredential(updated.elevenLabsVoiceId),
+                        edgeVoice = cleanCredential(updated.edgeVoice),
+                        phoneVoice = cleanCredential(updated.phoneVoice)
+                    )
+                } else {
+                    slot
+                }
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
+    suspend fun removeExtraVoiceSlot(slotId: String) {
+        context.settingsDataStore.edit { prefs ->
+            val next = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+                .filterNot { it.id == slotId }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
+    suspend fun clearExtraVoiceSlots() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = "[]"
         }
     }
 
@@ -656,6 +719,13 @@ class SettingsDataStore(private val context: Context) {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         return arr.toString()
+    }
+
+    private fun parseExtraVoiceSlots(json: String?): List<ExtraVoiceSlot> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            ExtraVoiceSlot.fromJsonArray(JSONArray(json))
+        }.getOrDefault(emptyList())
     }
 
     private fun serializeDoctor3dReport(report: Doctor3dReport): String {

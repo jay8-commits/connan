@@ -2,6 +2,7 @@ package com.example
 
 import com.example.model.AnimationStyle
 import com.example.model.DEFAULT_SECONDARY_SPEAKERS
+import com.example.model.ExtraVoiceSlot
 import com.example.model.ProductionMode
 import com.example.model.PronunciationEntry
 import com.example.model.StudioSettings
@@ -320,5 +321,115 @@ class TtsProviderUpgradeTest {
         val restored = VideoGenerationService.deserializeBatchItemsFromJson(json)
         assertEquals(1, restored.size)
         assertEquals(TtsProviderType.EDGE_VOICE, restored.first().ttsProviderOverride)
+    }
+
+    @Test
+    fun `extra character voice slots route 3 plus speakers across all providers and roundtrip in batch json`() {
+        val slots = listOf(
+            ExtraVoiceSlot(
+                id = "extra_3",
+                label = "Character 3",
+                speakerNames = listOf("mayor", "cap"),
+                elevenLabsVoiceId = "eleven_v3_id",
+                edgeVoice = "en-US-GuyNeural",
+                phoneVoice = "fil-ph-x-male-local"
+            ),
+            ExtraVoiceSlot(
+                id = "extra_4",
+                label = "Nanay",
+                speakerNames = listOf("nanay", "mama"),
+                elevenLabsVoiceId = "eleven_v4_id",
+                edgeVoice = "fil-PH-BlessicaNeural",
+                phoneVoice = "fil-ph-x-female-local"
+            ),
+            ExtraVoiceSlot(
+                id = "extra_5",
+                label = "Villain",
+                speakerNames = listOf("boss"),
+                elevenLabsVoiceId = "eleven_v5_id",
+                edgeVoice = "en-GB-RyanNeural",
+                phoneVoice = "" // Intentionally blank for Phone Voice fallback check
+            ),
+            ExtraVoiceSlot(
+                id = "extra_6",
+                label = "Character 6",
+                speakerNames = listOf("witness"),
+                elevenLabsVoiceId = "eleven_v6_id",
+                edgeVoice = "fil-PH-AngeloNeural",
+                phoneVoice = "fil-ph-x-alt-local"
+            )
+        )
+
+        // ElevenLabs routing across Primary, Secondary, and 4 Extra Character slots
+        val elevenBindings = VideoGenerationService.buildExtraVoiceBindings(slots, TtsProviderType.ELEVEN_LABS)
+        assertEquals(
+            "eleven_pri",
+            VideoGenerationService.resolveSceneVoiceId("narrator", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+        assertEquals(
+            "eleven_sec",
+            VideoGenerationService.resolveSceneVoiceId("CAT", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+        assertEquals(
+            "eleven_v3_id",
+            VideoGenerationService.resolveSceneVoiceId("Mayor", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+        assertEquals(
+            "eleven_v4_id",
+            VideoGenerationService.resolveSceneVoiceId("MAMA", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+        assertEquals(
+            "eleven_v5_id",
+            VideoGenerationService.resolveSceneVoiceId("Villain", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+        assertEquals(
+            "eleven_v6_id",
+            VideoGenerationService.resolveSceneVoiceId("witness", "eleven_pri", "eleven_sec", extraVoiceBindings = elevenBindings)
+        )
+
+        // Edge Voice routing
+        val edgeBindings = VideoGenerationService.buildExtraVoiceBindings(slots, TtsProviderType.EDGE_VOICE)
+        assertEquals(
+            "en-US-GuyNeural",
+            VideoGenerationService.resolveSceneVoiceId("cap", "edge_pri", "edge_sec", extraVoiceBindings = edgeBindings)
+        )
+        assertEquals(
+            "en-GB-RyanNeural",
+            VideoGenerationService.resolveSceneVoiceId("boss", "edge_pri", "edge_sec", extraVoiceBindings = edgeBindings)
+        )
+
+        // Phone Voice routing & safe fallback when an extra slot has no Phone voice assigned
+        val phoneBindings = VideoGenerationService.buildExtraVoiceBindings(slots, TtsProviderType.PHONE_VOICE)
+        assertEquals(
+            "fil-ph-x-male-local",
+            VideoGenerationService.resolveSceneVoiceId("mayor", "phone_pri", "phone_sec", extraVoiceBindings = phoneBindings)
+        )
+        assertEquals(
+            "phone_pri",
+            VideoGenerationService.resolveSceneVoiceId("boss", "phone_pri", "phone_sec", extraVoiceBindings = phoneBindings)
+        )
+
+        // Batch serialization round-trip preserves all extra voice slots
+        val batch = RenderBatchItem(
+            topic = "Multi-Voice Story",
+            style = AnimationStyle.ATMOSPHERIC_2D_STORY,
+            durationSec = 45,
+            voiceIdOverride = "eleven_pri",
+            voiceIdCatOverride = "eleven_sec",
+            productionMode = ProductionMode.FULL_AI_STORY,
+            importedClipUris = emptyList(),
+            scriptSourceModeOverride = null,
+            directScriptOverride = "{}",
+            extraVoiceSlots = slots
+        )
+        val restored = VideoGenerationService.deserializeBatchItemsFromJson(
+            VideoGenerationService.serializeBatchItemsToJson(listOf(batch))
+        )
+        assertEquals(1, restored.size)
+        assertEquals(4, restored.first().extraVoiceSlots.size)
+        assertEquals("Character 3", restored.first().extraVoiceSlots[0].label)
+        assertEquals(listOf("mayor", "cap"), restored.first().extraVoiceSlots[0].speakerNames)
+        assertEquals("eleven_v5_id", restored.first().extraVoiceSlots[2].elevenLabsVoiceId)
+        assertEquals("fil-ph-x-alt-local", restored.first().extraVoiceSlots[3].phoneVoice)
     }
 }

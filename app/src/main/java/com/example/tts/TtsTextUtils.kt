@@ -211,15 +211,30 @@ object TtsTextUtils {
         }
     }
 
+    @JvmOverloads
     fun resolveVoiceForSpeaker(
         speaker: String?,
         primaryVoice: String,
         secondaryVoice: String,
-        secondarySpeakers: Collection<String> = DEFAULT_SECONDARY_SPEAKERS
+        secondarySpeakers: Collection<String> = DEFAULT_SECONDARY_SPEAKERS,
+        extraVoiceBindings: List<Pair<Collection<String>, String>> = emptyList()
     ): String {
         val cleanPrimary = primaryVoice.replace("\r", "").replace("\n", "").trim()
         val cleanSecondary = secondaryVoice.replace("\r", "").replace("\n", "").trim()
-        return if (isSecondarySpeaker(speaker, secondarySpeakers) && cleanSecondary.isNotBlank()) {
+        val cleanSpeaker = speaker?.trim().orEmpty()
+        if (cleanSpeaker.isEmpty()) return cleanPrimary
+
+        for ((aliases, rawExtraVoice) in extraVoiceBindings) {
+            val cleanExtraVoice = rawExtraVoice.replace("\r", "").replace("\n", "").trim()
+            if (cleanExtraVoice.isBlank()) continue
+            val matched = aliases.any { entry ->
+                val cleanEntry = entry.trim()
+                cleanEntry.isNotEmpty() && cleanEntry.equals(cleanSpeaker, ignoreCase = true)
+            }
+            if (matched) return cleanExtraVoice
+        }
+
+        return if (isSecondarySpeaker(cleanSpeaker, secondarySpeakers) && cleanSecondary.isNotBlank()) {
             cleanSecondary
         } else {
             cleanPrimary

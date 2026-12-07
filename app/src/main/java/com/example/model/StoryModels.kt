@@ -939,6 +939,87 @@ data class Safe3dFallbackPrompt(
 
 val DEFAULT_SECONDARY_SPEAKERS: List<String> = listOf("cat", "elder", "lola", "secondary")
 
+data class ExtraVoiceSlot(
+    val id: String,
+    val label: String,
+    val speakerNames: List<String> = emptyList(),
+    val elevenLabsVoiceId: String = "",
+    val edgeVoice: String = "",
+    val phoneVoice: String = ""
+) {
+    fun effectiveVoiceFor(provider: TtsProviderType): String = when (provider) {
+        TtsProviderType.ELEVEN_LABS -> elevenLabsVoiceId
+        TtsProviderType.EDGE_VOICE -> edgeVoice
+        TtsProviderType.PHONE_VOICE -> phoneVoice
+    }.replace("\r", "").replace("\n", "").trim()
+
+    companion object {
+        fun normalizeSpeakerTags(raw: List<String>): List<String> {
+            val seen = LinkedHashSet<String>()
+            val out = mutableListOf<String>()
+            for (item in raw) {
+                val clean = item.replace("\r", "").replace("\n", "").trim()
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    out.add(clean)
+                }
+            }
+            return out
+        }
+
+        fun toJsonArray(slots: List<ExtraVoiceSlot>): org.json.JSONArray {
+            val arr = org.json.JSONArray()
+            slots.forEach { slot ->
+                val cleanId = slot.id.trim()
+                if (cleanId.isNotEmpty()) {
+                    arr.put(
+                        org.json.JSONObject().apply {
+                            put("id", cleanId)
+                            put("label", slot.label.trim().ifBlank { "Extra Voice" })
+                            put("speaker_names", org.json.JSONArray(normalizeSpeakerTags(slot.speakerNames)))
+                            put("elevenlabs_voice_id", slot.elevenLabsVoiceId.replace("\r", "").replace("\n", "").trim())
+                            put("edge_voice", slot.edgeVoice.replace("\r", "").replace("\n", "").trim())
+                            put("phone_voice", slot.phoneVoice.replace("\r", "").replace("\n", "").trim())
+                        }
+                    )
+                }
+            }
+            return arr
+        }
+
+        fun fromJsonArray(arr: org.json.JSONArray?): List<ExtraVoiceSlot> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<ExtraVoiceSlot>()
+            val seenIds = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim().ifBlank { "extra_voice_${i + 1}" }
+                if (!seenIds.add(id)) continue
+                val label = obj.optString("label", "").trim().ifBlank { "Character ${i + 3}" }
+                val rawSpeakers = obj.optJSONArray("speaker_names")
+                val speakerNames = buildList {
+                    if (rawSpeakers != null) {
+                        for (k in 0 until rawSpeakers.length()) {
+                            val s = rawSpeakers.optString(k, "").trim()
+                            if (s.isNotEmpty()) add(s)
+                        }
+                    }
+                }
+                out.add(
+                    ExtraVoiceSlot(
+                        id = id,
+                        label = label,
+                        speakerNames = normalizeSpeakerTags(speakerNames),
+                        elevenLabsVoiceId = obj.optString("elevenlabs_voice_id", "").replace("\r", "").replace("\n", "").trim(),
+                        edgeVoice = obj.optString("edge_voice", "").replace("\r", "").replace("\n", "").trim(),
+                        phoneVoice = obj.optString("phone_voice", "").replace("\r", "").replace("\n", "").trim()
+                    )
+                )
+            }
+            return out
+        }
+    }
+}
+
 object AudioMasteringPresets {
     const val MIN_VOICE_PITCH_SEMITONES = -1.5f
     const val MAX_VOICE_PITCH_SEMITONES = 1.0f
@@ -1008,6 +1089,7 @@ data class StudioSettings(
     val phonePrimaryVoice: String = "",
     val phoneSecondaryVoice: String = "",
     val secondarySpeakerNames: List<String> = DEFAULT_SECONDARY_SPEAKERS,
+    val extraVoiceSlots: List<ExtraVoiceSlot> = emptyList(),
     val videoQuality: VideoQualityPreset = VideoQualityPreset.HIGH,
     val captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
     val safe3dMode: Safe3dMode = Safe3dMode.AUTO,
