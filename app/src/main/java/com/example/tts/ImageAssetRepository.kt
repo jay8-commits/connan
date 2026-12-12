@@ -4,8 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.media.ExifInterface
+import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.example.model.SceneScript
@@ -35,6 +38,7 @@ data class ImageCacheStats(
 
 enum class ImageSourceType {
     CACHE,
+    LOCAL_URI,
     WIKIMEDIA,
     PEXELS,
     NONE
@@ -42,8 +46,9 @@ enum class ImageSourceType {
 
 data class SceneImageRequest(
     val sceneId: Int,
-    val imageQuery: String,
-    val imageSource: String = "auto"
+    val imageQuery: String = "",
+    val imageSource: String = "auto",
+    val localUriString: String = ""
 )
 
 data class WikimediaImageCandidate(
@@ -388,20 +393,31 @@ class ImageAssetRepository(
                 }
                 decodedBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
                     ?: return null
-                val srcW = decodedBitmap.width
-                val srcH = decodedBitmap.height
-                if (srcW <= 0 || srcH <= 0) return null
+                val orientation = runCatching {
+                    ExifInterface(ByteArrayInputStream(rawBytes))
+                        .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                val rotationDeg = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                val effW = if (rotationDeg == 90f || rotationDeg == 270f) decodedBitmap.height else decodedBitmap.width
+                val effH = if (rotationDeg == 90f || rotationDeg == 270f) decodedBitmap.width else decodedBitmap.height
+                if (effW <= 0 || effH <= 0) return null
 
                 targetBitmap = Bitmap.createBitmap(TARGET_WIDTH, TARGET_HEIGHT, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(targetBitmap)
-                val scale = max(TARGET_WIDTH.toFloat() / srcW.toFloat(), TARGET_HEIGHT.toFloat() / srcH.toFloat())
-                val drawW = srcW * scale
-                val drawH = srcH * scale
-                val dx = (TARGET_WIDTH - drawW) / 2f
-                val dy = (TARGET_HEIGHT - drawH) / 2f
-                val dstRect = RectF(dx, dy, dx + drawW, dy + drawH)
+                val scale = max(TARGET_WIDTH.toFloat() / effW.toFloat(), TARGET_HEIGHT.toFloat() / effH.toFloat())
+                val matrix = Matrix().apply {
+                    postTranslate(-decodedBitmap.width * 0.5f, -decodedBitmap.height * 0.5f)
+                    if (rotationDeg != 0f) postRotate(rotationDeg)
+                    postScale(scale, scale)
+                    postTranslate(TARGET_WIDTH * 0.5f, TARGET_HEIGHT * 0.5f)
+                }
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(decodedBitmap, null, dstRect, paint)
+                canvas.drawBitmap(decodedBitmap, matrix, paint)
 
                 val baos = ByteArrayOutputStream()
                 val ok = targetBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
@@ -418,9 +434,23 @@ class ImageAssetRepository(
 
         fun extractSceneImageRequests(
             htmlDocument: String?,
-            scenes: List<SceneScript> = emptyList()
+            scenes: List<SceneScript> = emptyList(),
+            attachedSceneImages: Map<Int, String> = emptyMap()
         ): List<SceneImageRequest> {
             val bySceneId = LinkedHashMap<Int, SceneImageRequest>()
+
+            // 1. User-attached local photos always take priority for their assigned sceneId
+            attachedSceneImages.toSortedMap().forEach { (sceneId, uri) ->
+                val cleanUri = uri.trim()
+                if (sceneId > 0 && cleanUri.isNotEmpty()) {
+                    bySceneId[sceneId] = SceneImageRequest(
+                        sceneId = sceneId,
+                        imageQuery = "",
+                        imageSource = "local",
+                        localUriString = cleanUri
+                    )
+                }
+            }
 
             if (!htmlDocument.isNullOrBlank() && htmlDocument.contains("STORYBOARD_SCENES", ignoreCase = true)) {
                 val arr = extractStoryboardScenesJsonArray(htmlDocument)
@@ -435,11 +465,16 @@ class ImageAssetRepository(
                         val source = normalizeSource(
                             obj.optString("imageSource", "").ifBlank { obj.optString("image_source", "auto") }
                         )
-                        bySceneId[sceneId] = SceneImageRequest(
-                            sceneId = sceneId,
-                            imageQuery = query,
-                            imageSource = source
-                        )
+                        val existing = bySceneId[sceneId]
+                        if (existing == null) {
+                            bySceneId[sceneId] = SceneImageRequest(
+                                sceneId = sceneId,
+                                imageQuery = query,
+                                imageSource = source
+                            )
+                        } else if (existing.imageQuery.isBlank()) {
+                            bySceneId[sceneId] = existing.copy(imageQuery = query, imageSource = source)
+                        }
                     }
                 }
             }
@@ -448,14 +483,19 @@ class ImageAssetRepository(
                 val query = normalizeQuery(scene.imageQuery)
                 if (query.isNotBlank()) {
                     val sceneId = scene.sceneId.takeIf { it > 0 } ?: (idx + 1)
-                    bySceneId.putIfAbsent(
-                        sceneId,
-                        SceneImageRequest(
+                    val existing = bySceneId[sceneId]
+                    if (existing == null) {
+                        bySceneId[sceneId] = SceneImageRequest(
                             sceneId = sceneId,
                             imageQuery = query,
                             imageSource = normalizeSource(scene.imageSource)
                         )
-                    )
+                    } else if (existing.imageQuery.isBlank()) {
+                        bySceneId[sceneId] = existing.copy(
+                            imageQuery = query,
+                            imageSource = normalizeSource(scene.imageSource)
+                        )
+                    }
                 }
             }
 
@@ -784,6 +824,78 @@ class ImageAssetRepository(
         )
     }
 
+    fun resolveLocalImage(localUriString: String): ImageResolveResult {
+        val cleanUri = localUriString.trim()
+        if (cleanUri.isEmpty()) {
+            return ImageResolveResult(
+                query = "",
+                source = ImageSourceType.NONE,
+                file = null,
+                fromCache = false,
+                errorMessage = "Empty local image URI"
+            )
+        }
+        val imgDir = imageDir()
+        val hashHex = sha256Hex("local|$cleanUri").take(12)
+        val filename = "local_${hashHex}.jpg"
+        val destFile = resolveImageFileByName(imgDir, filename)
+            ?: return ImageResolveResult(
+                query = cleanUri,
+                source = ImageSourceType.NONE,
+                file = null,
+                fromCache = false,
+                errorMessage = "Invalid local cache path"
+            )
+        if (isCacheFileValid(destFile)) {
+            return ImageResolveResult(
+                query = cleanUri,
+                source = ImageSourceType.CACHE,
+                file = destFile,
+                fromCache = true
+            )
+        }
+        return runCatching {
+            val uri = Uri.parse(cleanUri)
+            val rawBytes = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                File(uri.path!!).readBytes()
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Unable to open local photo URI")
+            }
+            val jpegBytes = transcodeTo1280x720Jpeg(rawBytes)
+                ?: error("Unsupported or too small image dimensions")
+            val tmp = File.createTempFile("local_img_", ".tmp", imgDir)
+            try {
+                FileOutputStream(tmp).use { it.write(jpegBytes) }
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
+            DiagnosticLogBuffer.record(
+                "TF_IMG",
+                "Cached local user photo: ${destFile.name} (${formatBytes(destFile.length())})"
+            )
+            ImageResolveResult(
+                query = cleanUri,
+                source = ImageSourceType.LOCAL_URI,
+                file = destFile,
+                fromCache = false
+            )
+        }.getOrElse { err ->
+            ImageResolveResult(
+                query = cleanUri,
+                source = ImageSourceType.NONE,
+                file = null,
+                fromCache = false,
+                errorMessage = err.message ?: err.javaClass.simpleName
+            )
+        }
+    }
+
     /**
      * Resolves and caches documentary/B-roll images for all requested scenes, returning
      * `sceneId -> "https://tf-assets.local/tf_img/<filename>"` with zero Base64 bloat.
@@ -798,11 +910,24 @@ class ImageAssetRepository(
 
         for (req in requests) {
             val result = runCatching {
-                resolveOrDownloadImage(
-                    rawQuery = req.imageQuery,
-                    rawSource = req.imageSource,
-                    pexelsApiKey = pexelsApiKey
-                )
+                if (req.localUriString.isNotBlank()) {
+                    val localRes = resolveLocalImage(req.localUriString)
+                    if (localRes.file != null || req.imageQuery.isBlank()) {
+                        localRes
+                    } else {
+                        resolveOrDownloadImage(
+                            rawQuery = req.imageQuery,
+                            rawSource = req.imageSource,
+                            pexelsApiKey = pexelsApiKey
+                        )
+                    }
+                } else {
+                    resolveOrDownloadImage(
+                        rawQuery = req.imageQuery,
+                        rawSource = req.imageSource,
+                        pexelsApiKey = pexelsApiKey
+                    )
+                }
             }.getOrNull()
             val file = result?.file
             if (file != null && isCacheFileValid(file) && isValidImageFilename(file.name)) {
@@ -826,11 +951,15 @@ class ImageAssetRepository(
 
         for (req in requests) {
             val result = runCatching {
-                resolveOrDownloadImage(
-                    rawQuery = req.imageQuery,
-                    rawSource = req.imageSource,
-                    pexelsApiKey = pexelsApiKey
-                )
+                if (req.localUriString.isNotBlank()) {
+                    resolveLocalImage(req.localUriString)
+                } else {
+                    resolveOrDownloadImage(
+                        rawQuery = req.imageQuery,
+                        rawSource = req.imageSource,
+                        pexelsApiKey = pexelsApiKey
+                    )
+                }
             }.getOrNull()
             val file = result?.file
             if (file != null && isCacheFileValid(file)) {

@@ -6,28 +6,65 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Rect
-import android.media.Image
+import android.media.ExifInterface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import java.io.Closeable
+import java.io.File
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
- * Decodes imported .mp4 video clips (via MediaExtractor + MediaCodec) and .jpg/.png images
- * sequentially on the fly, center-cropped to 1080x1920 with seamless looping when clips are
- * shorter than their assigned scene duration.
+ * Decodes user-attached videos (via MediaExtractor + MediaCodec) and photos (.jpg/.png/.webp)
+ * sequentially on the fly, center-cropped to the active canvas dimensions with seamless looping
+ * when clips are shorter than their assigned scene duration.
  */
 class ExternalClipFrameSource(
     private val context: Context,
-    private val clipUris: List<Uri>,
+    private val clipUris: List<Uri> = emptyList(),
     private val targetWidth: Int = 1080,
-    private val targetHeight: Int = 1920
+    private val targetHeight: Int = 1920,
+    private val sceneClipUris: Map<Int, Uri> = emptyMap(),
+    private val sceneIdsInOrder: List<Int> = emptyList()
 ) : Closeable {
+
+    companion object {
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "m4v", "3gp")
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")
+
+        fun <T> resolveSlotForSceneIndex(
+            sceneIndex: Int,
+            sceneIdsInOrder: List<Int>,
+            sceneItems: Map<Int, T>,
+            fallbackItems: List<T>
+        ): T? {
+            val safeIdx = sceneIndex.coerceAtLeast(0)
+            val sceneId = sceneIdsInOrder.getOrNull(safeIdx)?.takeIf { it > 0 } ?: (safeIdx + 1)
+            sceneItems[sceneId]?.let { return it }
+            if (fallbackItems.isNotEmpty()) {
+                return fallbackItems[safeIdx % fallbackItems.size]
+            }
+            if (sceneItems.isNotEmpty()) {
+                val sortedValues = sceneItems.toSortedMap().values.toList()
+                return sortedValues[safeIdx % sortedValues.size]
+            }
+            return null
+        }
+
+        fun resolveUriForSceneIndex(
+            sceneIndex: Int,
+            sceneIdsInOrder: List<Int>,
+            sceneClipUris: Map<Int, Uri>,
+            fallbackClipUris: List<Uri>
+        ): Uri? = resolveSlotForSceneIndex(
+            sceneIndex = sceneIndex,
+            sceneIdsInOrder = sceneIdsInOrder,
+            sceneItems = sceneClipUris,
+            fallbackItems = fallbackClipUris
+        )
+    }
 
     private class VideoClipDecoder(
         val uri: Uri,
@@ -45,25 +82,29 @@ class ExternalClipFrameSource(
         var sawOutputEos = false
     }
 
-    private val imageCache = mutableMapOf<Int, Bitmap>()
-    private val videoDecoders = mutableMapOf<Int, VideoClipDecoder>()
+    private val imageCache = mutableMapOf<String, Bitmap>()
+    private val videoDecoders = mutableMapOf<String, VideoClipDecoder>()
     private val cropPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    fun hasClips(): Boolean = clipUris.isNotEmpty()
+    fun hasClips(): Boolean = sceneClipUris.isNotEmpty() || clipUris.isNotEmpty()
 
     fun getFrameBitmap(sceneIndex: Int, localTimeMs: Double): Bitmap? {
-        if (clipUris.isEmpty()) return null
-        val clipIndex = sceneIndex.coerceAtLeast(0) % clipUris.size
-        val uri = clipUris[clipIndex]
+        val uri = resolveUriForSceneIndex(
+            sceneIndex = sceneIndex,
+            sceneIdsInOrder = sceneIdsInOrder,
+            sceneClipUris = sceneClipUris,
+            fallbackClipUris = clipUris
+        ) ?: return null
 
+        val key = uri.toString()
         if (!isVideoUri(uri)) {
-            return imageCache.getOrPut(clipIndex) {
+            return imageCache.getOrPut(key) {
                 decodeScaledCenterCropImage(uri) ?: return null
             }
         }
 
-        val decoder = videoDecoders.getOrPut(clipIndex) {
-            createVideoDecoder(uri) ?: return imageCache.getOrPut(clipIndex) {
+        val decoder = videoDecoders.getOrPut(key) {
+            createVideoDecoder(uri) ?: return imageCache.getOrPut(key) {
                 decodeScaledCenterCropImage(uri) ?: return null
             }
         }
@@ -72,28 +113,59 @@ class ExternalClipFrameSource(
     }
 
     private fun isVideoUri(uri: Uri): Boolean {
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
         if (mime.startsWith("video/")) return true
         if (mime.startsWith("image/")) return false
-        val path = uri.toString().lowercase()
-        return path.endsWith(".mp4") || path.endsWith(".mov") || path.endsWith(".mkv") || path.endsWith(".webm")
+        val path = uri.toString().substringBefore('?').substringBefore('#').lowercase()
+        val ext = path.substringAfterLast('.', "")
+        if (ext in IMAGE_EXTENSIONS) return false
+        if (ext in VIDEO_EXTENSIONS) return true
+        return false
     }
+
+    private fun openInputStream(uri: Uri) =
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            File(uri.path!!).takeIf { it.isFile }?.inputStream()
+        } else {
+            context.contentResolver.openInputStream(uri)
+        }
 
     private fun decodeScaledCenterCropImage(uri: Uri): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
+            openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
             }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
             var sampleSize = 1
-            while (bounds.outWidth / sampleSize > targetWidth * 2 || bounds.outHeight / sampleSize > targetHeight * 2) {
+            while (bounds.outWidth / (sampleSize * 2) >= targetWidth &&
+                bounds.outHeight / (sampleSize * 2) >= targetHeight
+            ) {
                 sampleSize *= 2
             }
             val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val raw = openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, opts)
             } ?: return null
-            val cropped = scaleCenterCrop(raw, targetWidth, targetHeight, rotationDeg = 0)
+
+            val exifRotation = runCatching {
+                openInputStream(uri)?.use { s ->
+                    when (
+                        ExifInterface(s).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    ) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                        else -> 0
+                    }
+                } ?: 0
+            }.getOrDefault(0)
+
+            val cropped = scaleCenterCrop(raw, targetWidth, targetHeight, rotationDeg = exifRotation)
             if (cropped !== raw && !raw.isRecycled) raw.recycle()
             cropped
         } catch (_: Throwable) {
@@ -105,7 +177,11 @@ class ExternalClipFrameSource(
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         return try {
-            extractor.setDataSource(context, uri, null)
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
             var trackIdx = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -228,7 +304,7 @@ class ExternalClipFrameSource(
         return dec.lastDecodedBitmap
     }
 
-    private fun updateDecoderBitmapFromImage(dec: VideoClipDecoder, image: Image) {
+    private fun updateDecoderBitmapFromImage(dec: VideoClipDecoder, image: android.media.Image) {
         val w = image.width
         val h = image.height
         if (w <= 0 || h <= 0) return

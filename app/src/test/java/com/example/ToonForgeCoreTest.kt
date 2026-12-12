@@ -42,7 +42,9 @@ import com.example.model.MouthShape
 import com.example.model.PointerCallout
 import com.example.model.ProductionMode
 import com.example.model.PronunciationEntry
+import com.example.model.SceneMediaType
 import com.example.model.SceneScript
+import com.example.model.SceneVideoAttachment
 import com.example.model.ScriptSourceMode
 import com.example.model.ShotFraming
 import com.example.model.ShotType
@@ -56,19 +58,10 @@ import com.example.model.VideoAspectRatio
 import com.example.model.WordTiming
 import com.example.model.WorldFx
 import com.example.model.ElevenLabsKeyEntry
-import com.example.render.CameraController
-import com.example.render.CharacterSpriteProcessor
 import com.example.render.DeterministicVideoExporter
-import com.example.render.DynamicDiagramRenderer
+import com.example.render.ExternalClipFrameSource
 import com.example.render.KaraokeCaptionRenderer
-import com.example.render.MetaphorVisualRenderer
-import com.example.render.MotionHtmlDirector
-import com.example.render.MotionPresetEngine
-import com.example.render.ViralCaptionTone
-import com.example.render.PixelCutawayRenderer
-import com.example.render.ProceduralPuppetEngine
-import com.example.render.PuppetSpringSolver
-import com.example.render.StudioRendererBridge
+import com.example.render.UserMediaPreviewBuilder
 import com.example.render.WebViewFrameRenderer
 import com.example.service.RenderBatchItem
 import com.example.service.VideoGenerationService
@@ -240,18 +233,6 @@ class ToonForgeCoreTest {
         assertEquals(StatusPill.NONE, scene.statusPill)
         assertEquals(HudWidget.NONE, scene.hudWidget)
         assertEquals(ShotFraming.AUTO, scene.shotFraming)
-        assertFalse(ProceduralPuppetEngine.hasActiveHudOverlay(scene, AnimationStyle.PAPER_DIORAMA))
-        assertTrue(ProceduralPuppetEngine.hasActiveHudOverlay(scene, AnimationStyle.TECH_EXPLAINER))
-        assertTrue(ProceduralPuppetEngine.hasActiveHudOverlay(scene, AnimationStyle.CROSS_SECTION))
-        assertTrue(
-            ProceduralPuppetEngine.hasActiveHudOverlay(
-                scene,
-                AnimationStyle.PAPER_DIORAMA,
-                ProductionMode.CLIP_AUTO_EDITOR
-            )
-        )
-        assertEquals(ShotFraming.MEDIUM_WAIST_UP, ProceduralPuppetEngine.resolveShotFraming(scene))
-        assertEquals(ShotFraming.CLOSE_UP_FACE, ProceduralPuppetEngine.resolveShotFraming(scene.copy(sceneId = 4)))
     }
 
     @Test
@@ -330,31 +311,6 @@ class ToonForgeCoreTest {
     }
 
     @Test
-    fun `characterSpriteAlphaErosionStripsEdgeHalosWhilePreservingCore`() {
-        // 7x7 ARGB sprite with transparent outer border, 1px bright white semi-transparent halo ring, and 3x3 solid core
-        val w = 7
-        val h = 7
-        val src = IntArray(w * h)
-        for (y in 1..5) {
-            for (x in 1..5) {
-                val isCore = x in 2..4 && y in 2..4
-                src[y * w + x] = if (isCore) {
-                    0xFFFF4422.toInt()
-                } else {
-                    0x99FFFFFF.toInt() // 1px white halo edge
-                }
-            }
-        }
-
-        val eroded = CharacterSpriteProcessor.erodeAlphaBuffer(src, w, h, radiusPx = 1.5f)
-        // Outer halo ring (touching alpha=0 neighbors) should be stripped cleanly
-        assertEquals(0, (eroded[1 * w + 1] ushr 24) and 0xFF)
-        assertEquals(0, (eroded[1 * w + 3] ushr 24) and 0xFF)
-        // Center solid pixel remains 100% opaque
-        assertEquals(255, (eroded[3 * w + 3] ushr 24) and 0xFF)
-    }
-
-    @Test
     fun `customBgmDucksTo10PercentDuringSpeechAnd28PercentInPausesAndProblemPlaysThud`() {
         assertEquals(0.10f, AudioPcmStitcher.BGM_DUCKED_LEVEL, 0.001f)
         assertEquals(0.28f, AudioPcmStitcher.BGM_PAUSE_LEVEL, 0.001f)
@@ -401,7 +357,6 @@ class ToonForgeCoreTest {
         assertEquals(8, CharacterPose.entries.size)
         assertEquals(10, HandProp.entries.size)
         assertEquals(6, ShotType.entries.size)
-        assertEquals(-230f, ProceduralPuppetEngine.HUD_SAFE_LIFT_PX, 0.01f)
 
         assertEquals(CharacterPose.WALK_ACROSS_LEFT_TO_RIGHT, CharacterPose.fromRaw("walk_across_left_to_right"))
         assertEquals(CharacterPose.TWO_CHARACTER_CONVERSATION, CharacterPose.fromRaw("TWO_CHARACTER_CONVERSATION"))
@@ -412,86 +367,6 @@ class ToonForgeCoreTest {
         assertEquals(ShotType.TRACKING_FOLLOW, ShotType.fromRaw("tracking_follow"))
         assertEquals(ShotType.WHIP_CUT, ShotType.fromRaw("WHIP_CUT"))
         assertEquals(ShotType.AUTO, ShotType.fromRaw("invalid"))
-
-        val scene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Lakad lang nang lakad habang may hawak na ilaw ng ideya!",
-            backgroundPrompt = "warm street",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.HERO,
-            actorAction = ActorAction.WALK_IN,
-            worldFx = WorldFx.NONE,
-            characterPose = CharacterPose.WALK_ACROSS_LEFT_TO_RIGHT,
-            handProp = HandProp.LIGHTBULB,
-            shotType = ShotType.TRACKING_FOLLOW,
-            secondaryActorRole = ActorRole.CHICKEN_MENTOR
-        )
-
-        // CameraController zoom & tracking verification
-        val mediumCam = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f,
-            scene = scene.copy(shotType = ShotType.MEDIUM_WAIST_UP, characterPose = CharacterPose.THREE_QUARTER_EXPLAIN),
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 1.0f, sceneDurationSec = 4f, globalTimeSec = 1.0f,
-            hasActiveHud = true, isCutaway = false
-        )
-        assertEquals(1.45f, mediumCam.scale, 0.01f)
-
-        val closeCam = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f,
-            scene = scene.copy(shotType = ShotType.CLOSE_UP_REACTION, characterPose = CharacterPose.SHOCK_AIRBORNE_RECOIL),
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 1, sceneElapsedSec = 1.0f, sceneDurationSec = 4f, globalTimeSec = 5.0f,
-            hasActiveHud = false, isCutaway = false
-        )
-        assertEquals(1.90f, closeCam.scale, 0.01f)
-
-        val trackStart = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = scene,
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 0.1f, sceneDurationSec = 4f, globalTimeSec = 0.1f,
-            hasActiveHud = false, isCutaway = false
-        )
-        val trackLate = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = scene,
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 2.8f, sceneDurationSec = 4f, globalTimeSec = 2.8f,
-            hasActiveHud = false, isCutaway = false
-        )
-        assertTrue(
-            "TRACKING_FOLLOW should pan horizontally as walking character moves left-to-right",
-            trackStart.translateX > trackLate.translateX + 100f
-        )
-
-        val whipStart = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f,
-            scene = scene.copy(shotType = ShotType.WHIP_CUT),
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 2, sceneElapsedSec = 0.05f, sceneDurationSec = 4f, globalTimeSec = 8.05f,
-            hasActiveHud = false, isCutaway = false
-        )
-        assertTrue("WHIP_CUT should emit directional blur strength early in cut", whipStart.whipBlurStrength > 0.7f)
-
-        // Spring solver follow-through lag verification during recoil launch
-        val recoilSpring = PuppetSpringSolver.solve(
-            pose = CharacterPose.SHOCK_AIRBORNE_RECOIL,
-            sceneElapsedSec = 0.25f,
-            sceneDurationSec = 4.0f
-        )
-        assertTrue(
-            "Spring follow-through should produce non-zero head/hair lag during airborne recoil",
-            abs(recoilSpring.hairHatTiltDeg) > 0.5f && abs(recoilSpring.trailingArmLagDeg) > 0.5f
-        )
-
-        // Two-character partner fallback verification
-        assertEquals(
-            ActorRole.CHICKEN_MENTOR,
-            ProceduralPuppetEngine.resolvePartnerRole(ActorRole.HERO, null, sceneId = 1)
-        )
-        assertEquals(
-            ActorRole.RICH_MAN,
-            ProceduralPuppetEngine.resolvePartnerRole(ActorRole.HERO, null, sceneId = 2)
-        )
     }
 
     @Test
@@ -531,33 +406,6 @@ class ToonForgeCoreTest {
         assertEquals(ActorExpression.HAPPY_TALK, defaultScene.expression)
         assertEquals(ActorHeadgear.NONE, defaultScene.headgear)
         assertEquals(MetaphorVisual.NONE, defaultScene.metaphorVisual)
-
-        assertEquals(
-            MetaphorVisual.NONE,
-            MetaphorVisualRenderer.resolveMetaphorVisual(defaultScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        assertEquals(
-            MetaphorVisual.CHOMP_CHAIN,
-            MetaphorVisualRenderer.resolveMetaphorVisual(
-                defaultScene.copy(metaphorVisual = MetaphorVisual.CHOMP_CHAIN),
-                AnimationStyle.VIRAL_2D_EXPLAINER
-            )
-        )
-        assertEquals(
-            MetaphorVisual.NONE,
-            MetaphorVisualRenderer.resolveMetaphorVisual(defaultScene, AnimationStyle.PAPER_DIORAMA)
-        )
-        assertTrue(MetaphorVisualRenderer.isDiagramAlongsideCharacter(MetaphorVisual.BOILING_POT_PROCESS))
-        assertFalse(MetaphorVisualRenderer.isDiagramAlongsideCharacter(MetaphorVisual.SUNBURST_SPOTLIGHT))
-
-        assertEquals(
-            ActorExpression.PANIC_SWEAT_FIRE,
-            ProceduralPuppetEngine.resolveExpression(defaultScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        assertEquals(
-            ActorExpression.HAPPY_TALK,
-            ProceduralPuppetEngine.resolveExpression(defaultScene, AnimationStyle.PAPER_DIORAMA)
-        )
     }
 
     @Test
@@ -597,12 +445,10 @@ class ToonForgeCoreTest {
     }
 
     @Test
-    fun `pixelCutawayExplainer supports all 6 stages pointer callouts and 270x480 coordinate normalization`() {
+    fun `pixelCutawayExplainer enums and schema remain backward compatible`() {
         assertEquals(6, CutawayStage.entries.size)
         assertTrue(AnimationStyle.PIXEL_CUTAWAY_EXPLAINER.usesNetworkArt)
         assertEquals("16-BIT PIXEL", AnimationStyle.PIXEL_CUTAWAY_EXPLAINER.badge)
-        assertEquals(270, PixelCutawayRenderer.PIXEL_WIDTH)
-        assertEquals(480, PixelCutawayRenderer.PIXEL_HEIGHT)
 
         assertEquals(CutawayStage.IMMUNE_CLEANUP, CutawayStage.fromRaw("immune_cleanup"))
         assertEquals(
@@ -610,52 +456,11 @@ class ToonForgeCoreTest {
             CutawayStage.fromRaw("STRAND_AND_VESSEL_REBUILD")
         )
         assertEquals(null, CutawayStage.fromRaw("unknown_stage"))
-
-        // Coordinate normalization across [0..1], 270x480, and 1080x1920 spaces
-        assertEquals(135f to 240f, PixelCutawayRenderer.normalizeCalloutPoint(0.5f, 0.5f))
-        assertEquals(140f to 220f, PixelCutawayRenderer.normalizeCalloutPoint(140f, 220f))
-        assertEquals(135f to 200f, PixelCutawayRenderer.normalizeCalloutPoint(540f, 800f))
-
-        val explicitScene = SceneScript(
-            sceneId = 3,
-            tagalogNarration = "Dumating na ang mga white blood cells para linisin ang sugat.",
-            backgroundPrompt = "pixel cross-section",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.NARRATOR,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE,
-            cutawayStage = CutawayStage.CELL_MIGRATION_CLOSE,
-            pointerCallouts = listOf(
-                PointerCallout("  new blood vessels ", 150f, 210f),
-                PointerCallout("HEALED", 135f, 120f),
-                PointerCallout("IGNORED THIRD", 100f, 100f)
-            )
-        )
-        assertEquals(CutawayStage.CELL_MIGRATION_CLOSE, ProceduralPuppetEngine.resolveCutawayStage(explicitScene))
-        val resolvedCallouts = ProceduralPuppetEngine.resolvePointerCallouts(explicitScene)
-        assertEquals(2, resolvedCallouts.size)
-        assertEquals("NEW BLOOD VESSELS", resolvedCallouts[0].label)
-        assertEquals("HEALED", resolvedCallouts[1].label)
-
-        val inferredImmuneScene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Pumasok ang white blood cells sa cross-section.",
-            backgroundPrompt = "pixel skin",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.NARRATOR,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE
-        )
-        assertEquals(CutawayStage.IMMUNE_CLEANUP, ProceduralPuppetEngine.resolveCutawayStage(inferredImmuneScene))
-        assertEquals(
-            "WHITE BLOOD CELLS",
-            ProceduralPuppetEngine.resolvePointerCallouts(inferredImmuneScene).first().label
-        )
     }
 
     @Test
-    fun `v5MultiEnvironmentPollinationsCharacterCustomizationCutawaysAndMetaphorsWork`() {
-        // 1. Multi-Environment resolution + Pollinations keyless fallback config
+    fun `v5MultiEnvironmentCharacterCustomizationCutawaysAndMetaphorsSchemaWork`() {
+        // 1. Multi-Environment resolution
         assertEquals(11, EnvironmentTheme.entries.size)
         assertEquals(
             EnvironmentTheme.BRIGHT_MORNING_KITCHEN,
@@ -690,75 +495,16 @@ class ToonForgeCoreTest {
             )
         )
 
-        // 2. Removed obsolete floating sky FX safely map to NONE + new hand props work
+        // 2. Obsolete floating sky FX safely map to NONE + new hand props work
         assertEquals(4, WorldFx.entries.size)
         assertEquals(WorldFx.NONE, WorldFx.fromRaw("FLOATING_HOUSES"))
         assertEquals(WorldFx.NONE, WorldFx.fromRaw("GIANT_HAND_GRAB"))
         assertEquals(WorldFx.NONE, WorldFx.fromRaw("EGG_CRACK"))
         assertEquals(HandProp.COFFEE_CUP, HandProp.fromRaw("coffee_cup"))
         assertEquals(HandProp.BASKET_GOODS, HandProp.fromRaw("EGG_BASKET"))
-
-        // 3. Character appearance customization & pure-Kotlin hex color parser
         assertEquals(2, CharacterGender.entries.size)
         assertEquals(4, CharacterAge.entries.size)
-        val tinderaScene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Ang sikreto ng matandang tindera sa palengke tuwing umaga.",
-            backgroundPrompt = "palengke morning",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.HERO,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE
-        )
-        assertEquals(CharacterGender.FEMALE, ProceduralPuppetEngine.resolveCharacterGender(tinderaScene))
-        assertEquals(CharacterAge.ELDERLY, ProceduralPuppetEngine.resolveCharacterAge(tinderaScene))
-        assertEquals(0xFFE11D48.toInt(), ProceduralPuppetEngine.parseHexColorOrNull("#E11D48"))
-        assertEquals(null, ProceduralPuppetEngine.parseHexColorOrNull("invalid_hex"))
-
-        // 4. 6-subject dynamic 16-bit cutaway resolution & pointer callouts
         assertEquals(6, CutawaySubject.entries.size)
-        val brainScene = SceneScript(
-            sceneId = 2,
-            tagalogNarration = "Ano ang nangyayari sa utak at neuron mo kapag puro doomscrolling?",
-            backgroundPrompt = "brain synapse cutaway",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.NARRATOR,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE,
-            cutawayStage = CutawayStage.STRAND_AND_VESSEL_REBUILD
-        )
-        val resolvedBrainSubject = ProceduralPuppetEngine.resolveCutawaySubject(brainScene)
-        assertEquals(CutawaySubject.BRAIN_NEURON_SIGNAL, resolvedBrainSubject)
-        assertEquals(
-            "SYNAPSE BRIDGE",
-            ProceduralPuppetEngine.resolvePointerCallouts(brainScene, CutawayStage.STRAND_AND_VESSEL_REBUILD, resolvedBrainSubject)
-                .first().label
-        )
-
-        // 5. Expanded 14 MetaphorVisuals & topic matching
-        val moneyTreeScene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Paano nagiging puno ng pera ang tamang tanim ng ipon?",
-            backgroundPrompt = "bright office",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.CHICKEN_MENTOR,
-            actorAction = ActorAction.POINT_STICK,
-            worldFx = WorldFx.COIN_RAIN
-        )
-        assertEquals(
-            MetaphorVisual.GROWING_MONEY_TREE,
-            MetaphorVisualRenderer.resolveMetaphorVisual(moneyTreeScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        val rocketScene = moneyTreeScene.copy(
-            tagalogNarration = "Paano gumagana ang Rule of 72 at compound interest chart?"
-        )
-        assertEquals(
-            MetaphorVisual.ROCKET_GROWTH_CHART,
-            MetaphorVisualRenderer.resolveMetaphorVisual(rocketScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        assertTrue(MetaphorVisualRenderer.isDiagramAlongsideCharacter(MetaphorVisual.CRACKING_EGG_CHICK))
-        assertTrue(MetaphorVisualRenderer.isDiagramAlongsideCharacter(MetaphorVisual.ROCKET_GROWTH_CHART))
-        assertTrue(MetaphorVisualRenderer.isDiagramAlongsideCharacter(MetaphorVisual.DOMINO_CHAIN_REACTION))
 
         // 6. V5 Enum fromRaw, JsonSanitizer extraction & BuiltInPrompts schema checks (JVM-safe)
         assertEquals(EnvironmentTheme.BRIGHT_MORNING_KITCHEN, EnvironmentTheme.fromRaw("bright_morning_kitchen"))
@@ -853,23 +599,6 @@ class ToonForgeCoreTest {
         assertEquals(HandProp.BOOK_NOTEBOOK, HandProp.fromRaw("book_notebook"))
         assertEquals(HandProp.TOOL_WRENCH, HandProp.fromRaw("tool_wrench"))
         assertEquals(EnvironmentTheme.HOSPITAL_CLINIC, EnvironmentTheme.fromRaw("hospital_clinic"))
-
-        // 2. Topic-First Decoupling: neutral topics do NOT get forced skin wounds or protein chains
-        val studyScene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Paano gumawa ng maayos na study schedule ang isang estudyante?",
-            backgroundPrompt = "bright classroom chalkboard",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.HERO,
-            actorAction = ActorAction.POINT_STICK,
-            worldFx = WorldFx.NONE
-        )
-        assertEquals(null, ProceduralPuppetEngine.resolveCutawaySubjectOrNull(studyScene))
-        assertEquals(MetaphorVisual.NONE, MetaphorVisualRenderer.resolveMetaphorVisual(studyScene, AnimationStyle.VIRAL_2D_EXPLAINER))
-        assertEquals(CharacterOutfit.STUDENT_UNIFORM, ProceduralPuppetEngine.resolveCharacterOutfit(studyScene))
-        assertEquals(CharacterAge.YOUNG_ADULT, ProceduralPuppetEngine.resolveCharacterAge(studyScene))
-
-        // Hospital/doctor scene routes to HOSPITAL_CLINIC + MEDICAL_SCRUBS
         assertEquals(
             EnvironmentTheme.HOSPITAL_CLINIC,
             EnvironmentRenderer.resolveEnvironmentTheme(
@@ -878,43 +607,6 @@ class ToonForgeCoreTest {
                 style = AnimationStyle.PAPER_DIORAMA
             )
         )
-        val doctorScene = studyScene.copy(
-            tagalogNarration = "Payo ng doktor sa klinika tungkol sa tamang pag-inom ng tubig.",
-            backgroundPrompt = "hospital clinic room"
-        )
-        assertEquals(CharacterOutfit.MEDICAL_SCRUBS, ProceduralPuppetEngine.resolveCharacterOutfit(doctorScene))
-
-        // 3. DynamicDiagramRenderer routes data-driven diagrams cleanly
-        val compareScene = studyScene.copy(
-            leftLabel = "WALANG PLANO",
-            rightLabel = "MAY SCHEDULE"
-        )
-        assertEquals(
-            DynamicDiagramType.BEFORE_AFTER_SPLIT,
-            DynamicDiagramRenderer.resolveDiagramType(compareScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        assertTrue(DynamicDiagramRenderer.isDiagramAlongsideCharacter(DynamicDiagramType.BEFORE_AFTER_SPLIT))
-
-        val stepsScene = studyScene.copy(
-            step1 = "Gumawa ng listahan",
-            step2 = "Mag-focus 25 mins",
-            step3 = "Magpahinga 5 mins"
-        )
-        assertEquals(
-            DynamicDiagramType.STEP_FLOW_ARROWS,
-            DynamicDiagramRenderer.resolveDiagramType(stepsScene, AnimationStyle.PAPER_DIORAMA)
-        )
-
-        val meterScene = studyScene.copy(
-            hudLabel = "FOCUS SCORE",
-            hudFromValue = 25,
-            hudToValue = 92
-        )
-        assertEquals(
-            DynamicDiagramType.METER_GAUGE_SHIFT,
-            DynamicDiagramRenderer.resolveDiagramType(meterScene, AnimationStyle.VIRAL_2D_EXPLAINER)
-        )
-        assertFalse(DynamicDiagramRenderer.isDiagramAlongsideCharacter(DynamicDiagramType.SUNBURST_HERO_CALLOUT))
     }
 
     @Test
@@ -986,60 +678,7 @@ class ToonForgeCoreTest {
         assertFalse(MagicByteValidator.meetsMinimumDimensions(540, 600))
         assertTrue(MagicByteValidator.meetsMinimumDimensions(540, 960))
 
-        // 2. Continuous Micro-Acting, Phoneme MouthShape & Non-Static CameraController
-        assertEquals(0.35f, ProceduralPuppetEngine.BREATHING_FREQ_HZ, 0.001f)
-        assertEquals(2.6f, ProceduralPuppetEngine.EYE_BLINK_PERIOD_SEC, 0.001f)
-        assertEquals(MouthShape.CLOSED_M, ProceduralPuppetEngine.resolveMouthShape(false, "alam", 0.5f, 0.9f))
-        assertEquals(MouthShape.CLOSED_M, ProceduralPuppetEngine.resolveMouthShape(true, "baha", 0.0f, 0.8f))
-        assertEquals(MouthShape.OPEN_WIDE, ProceduralPuppetEngine.resolveMouthShape(true, "baha", 0.3f, 0.8f))
-        assertEquals(MouthShape.ROUND_O, ProceduralPuppetEngine.resolveMouthShape(true, "bobo", 0.3f, 0.8f))
-        assertEquals(MouthShape.SMILE_TEETH, ProceduralPuppetEngine.resolveMouthShape(true, "bibi", 0.3f, 0.8f))
-
-        val staticScene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Alam mo ba kung paano nakakaipon ng isang libong piso linggo-linggo ang masipag na tindera?",
-            backgroundPrompt = "sunny morning street",
-            visualDescription = "Young Filipino worker leaning forward at wooden market counter",
-            cameraMotion = CameraMotion.STATIC,
-            actorRole = ActorRole.HERO,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE,
-            characterPose = CharacterPose.THREE_QUARTER_EXPLAIN,
-            shotType = ShotType.WIDE_STAGE,
-            shotFraming = ShotFraming.WIDE_FULL_BODY
-        )
-        val camEarly = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = staticScene,
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 0.2f, sceneDurationSec = 4f, globalTimeSec = 0.2f,
-            hasActiveHud = false, isCutaway = false
-        )
-        val camLate = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = staticScene,
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 3.5f, sceneDurationSec = 4f, globalTimeSec = 3.5f,
-            hasActiveHud = false, isCutaway = false
-        )
-        assertTrue(
-            "Camera must continuously animate with zero static dead frames",
-            abs(camLate.translateX - camEarly.translateX) > 10f && camLate.scale > camEarly.scale
-        )
-
-        val panLeft = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = staticScene.copy(cameraMotion = CameraMotion.PAN_LEFT),
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 0.2f, sceneDurationSec = 4f, globalTimeSec = 0.2f,
-            hasActiveHud = false, isCutaway = false
-        )
-        val panRight = CameraController.computeCameraTransform(
-            width = 1080f, height = 1920f, scene = staticScene.copy(cameraMotion = CameraMotion.PAN_RIGHT),
-            style = AnimationStyle.FLAT_VECTOR,
-            sceneIndex = 0, sceneElapsedSec = 0.2f, sceneDurationSec = 4f, globalTimeSec = 0.2f,
-            hasActiveHud = false, isCutaway = false
-        )
-        assertTrue("PAN_LEFT and PAN_RIGHT should pan in opposite directions", panLeft.translateX > 0f && panRight.translateX < 0f)
-
-        // 6. Resilient ElevenLabs Chunk Retry & Minimum 600ms PCM Guard
+        // 2. Resilient ElevenLabs Chunk Retry & Minimum 600ms PCM Guard
         assertEquals(600.0, ElevenLabsClient.MIN_DECODED_AUDIO_DURATION_MS, 0.01)
         assertEquals(listOf(2000L, 4000L, 8000L), ElevenLabsClient.TRANSIENT_RETRY_BACKOFFS_MS.toList())
         assertTrue(ElevenLabsClient.isTransientHttpStatus(429))
@@ -1208,17 +847,23 @@ class ToonForgeCoreTest {
         assertEquals("Alam mo ba kung bakit kulang ang sahod?", directSettings.directScriptText)
 
         // 2. Dual-format JSON detection vs plain script fallback (even with bracketed stage notes)
-        assertTrue(DirectStoryboardParser.looksLikeJsonInput(DirectStoryboardParser.COPY_JSON_TEMPLATE))
+        val sampleJsonStoryboard = """
+            {
+              "scenes": [
+                {
+                  "scene_id": 1,
+                  "tagalog_narration": "Alam mo ba kung bakit laging kulang ang sahod mo kahit todo kayod ka araw-araw?",
+                  "camera_motion": "ZOOM_IN",
+                  "hand_prop": "PHONE_SCREEN",
+                  "callout_banner": "UBOS AGAD?"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertTrue(DirectStoryboardParser.looksLikeJsonInput(sampleJsonStoryboard))
         assertTrue(DirectStoryboardParser.looksLikeJsonInput("""[{"scene_id":1,"tagalog_narration":"Magtabi agad ng ipon sa sahod mo."}]"""))
         assertTrue(DirectStoryboardParser.looksLikeJsonInput("```json\n{\"scenes\":[{\"tagalog_narration\":\"Ipon muna.\"}]}\n```"))
         assertFalse(DirectStoryboardParser.looksLikeJsonInput("[Hook] Alam mo ba kung bakit laging kulang ang sahod mo kahit nagtatrabaho ka araw-araw?"))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"scenes\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"camera_motion\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"character_pose\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"shot_framing\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"outfit_color_hex\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"hand_prop\""))
-        assertTrue(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("\"callout_banner\""))
 
         // 3. Plain Tagalog & English scripts split into balanced ~12-18 word scenes with varied motion/poses/framing
         val plainTagalog = """
@@ -1270,7 +915,7 @@ class ToonForgeCoreTest {
 
         // 5. JSON branch delegates via jsonSceneParser and normalizes STATIC/AUTO defaults
         val parsedJson = DirectStoryboardParser.parse(
-            rawInput = DirectStoryboardParser.COPY_JSON_TEMPLATE,
+            rawInput = sampleJsonStoryboard,
             style = AnimationStyle.TECH_EXPLAINER,
             jsonSceneParser = { raw ->
                 val arraySlice = JsonSanitizer.extractJsonArrayText(raw)
@@ -1304,116 +949,76 @@ class ToonForgeCoreTest {
     }
 
     @Test
-    fun `motionHtmlEngineFourViralPresetsIdentityLockAndViralCaptionsWork`() {
-        // 1. Verify 5 selectable studio viral presets with ATMOSPHERIC_2D_STORY first and CROSS_SECTION 5th
-        assertEquals(5, AnimationStyle.STUDIO_VIRAL_PRESETS.size)
-        assertEquals(AnimationStyle.ATMOSPHERIC_2D_STORY, AnimationStyle.STUDIO_VIRAL_PRESETS[0])
-        assertEquals(AnimationStyle.STYLIZED_25D_EXPLAINER, AnimationStyle.STUDIO_VIRAL_PRESETS[1])
-        assertEquals(AnimationStyle.PAPER_DIORAMA, AnimationStyle.STUDIO_VIRAL_PRESETS[2])
-        assertEquals(AnimationStyle.KINETIC_TYPOGRAPHY_DIAGRAM, AnimationStyle.STUDIO_VIRAL_PRESETS[3])
-        assertEquals(AnimationStyle.CROSS_SECTION, AnimationStyle.STUDIO_VIRAL_PRESETS[4])
-        assertEquals("2D Cutaway & System Explainer", AnimationStyle.CROSS_SECTION.displayName)
+    fun `userMediaUploadSelectionPreviewBuilderAndBatchRoutingWork`() {
+        // 1. SceneMediaType supports both VIDEO and IMAGE attachments
+        val videoAttachment = SceneVideoAttachment(
+            sceneId = 1,
+            uriString = "file:///sdcard/clip1.mp4",
+            displayName = "clip1.mp4",
+            mediaType = SceneMediaType.VIDEO
+        )
+        val photoAttachment = SceneVideoAttachment(
+            sceneId = 2,
+            uriString = "file:///sdcard/photo2.jpg",
+            displayName = "photo2.jpg",
+            mediaType = SceneMediaType.IMAGE
+        )
+        assertEquals(SceneMediaType.VIDEO, videoAttachment.mediaType)
+        assertEquals(SceneMediaType.IMAGE, photoAttachment.mediaType)
 
-        assertEquals(MotionPresetEngine.ATMOSPHERIC_2D, MotionHtmlDirector.mapPresetEngine(AnimationStyle.ATMOSPHERIC_2D_STORY))
-        assertEquals(MotionPresetEngine.STYLIZED_25D, MotionHtmlDirector.mapPresetEngine(AnimationStyle.STYLIZED_25D_EXPLAINER))
-        assertEquals(MotionPresetEngine.PAPER_DIORAMA, MotionHtmlDirector.mapPresetEngine(AnimationStyle.PAPER_DIORAMA))
-        assertEquals(MotionPresetEngine.KINETIC_DIAGRAM, MotionHtmlDirector.mapPresetEngine(AnimationStyle.KINETIC_TYPOGRAPHY_DIAGRAM))
-        assertEquals(MotionPresetEngine.CUTAWAY_SYSTEM, MotionHtmlDirector.mapPresetEngine(AnimationStyle.CROSS_SECTION))
+        // 2. ExternalClipFrameSource.resolveSlotForSceneIndex matches sceneId first, then cycles fallback cleanly
+        val sceneMap = mapOf(
+            1 to "media_scene_1.mp4",
+            3 to "media_scene_3.jpg"
+        )
+        val sceneIds = listOf(1, 2, 3, 4)
+        assertEquals(
+            "media_scene_1.mp4",
+            ExternalClipFrameSource.resolveSlotForSceneIndex(0, sceneIds, sceneMap, emptyList())
+        )
+        assertEquals(
+            "media_scene_3.jpg",
+            ExternalClipFrameSource.resolveSlotForSceneIndex(2, sceneIds, sceneMap, emptyList())
+        )
+        // Scene 2 (idx 1) falls back cleanly to attached media cycling when unmatched
+        val fallbackForScene2 = ExternalClipFrameSource.resolveSlotForSceneIndex(1, sceneIds, sceneMap, emptyList())
+        assertEquals("media_scene_3.jpg", fallbackForScene2)
+        // Scene 4 (idx 3) also cycles deterministically
+        val fallbackForScene4 = ExternalClipFrameSource.resolveSlotForSceneIndex(3, sceneIds, sceneMap, emptyList())
+        assertEquals("media_scene_3.jpg", fallbackForScene4)
+        assertEquals(null, ExternalClipFrameSource.resolveSlotForSceneIndex<String>(0, sceneIds, emptyMap(), emptyList()))
 
-        // 2. HandProp aliases & DirectStoryboardParser no-chicken guardrail
+        // 3. HandProp aliases & no default chicken mentor in plain Tagalog parsing
         assertEquals(HandProp.MONEY_BAG, HandProp.fromRaw("WALLET_CASH"))
         assertEquals(HandProp.BOOK_NOTEBOOK, HandProp.fromRaw("DOCUMENT_PAPER"))
         assertEquals(HandProp.PHONE_SCREEN, HandProp.fromRaw("PHONE"))
-        assertFalse(DirectStoryboardParser.COPY_JSON_TEMPLATE.contains("CHICKEN_MENTOR"))
-
         val plainTagalog = "Alam mo ba kung bakit ubos ang sahod mo kahit todo trabaho ka araw-araw? Magtabi agad ng ipon bago gumastos."
         val plainParsed = DirectStoryboardParser.parse(plainTagalog, AnimationStyle.ATMOSPHERIC_2D_STORY)
         assertTrue(plainParsed.scenes.none { it.actorRole == ActorRole.CHICKEN_MENTOR })
 
-        // 4. Character identity lock & human-mentor protection
-        val humanStoryScene1 = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Alam mo ba kung bakit ubos ang sahod mo sa gastos?",
-            backgroundPrompt = "midnight bedroom",
-            cameraMotion = CameraMotion.ZOOM_IN,
-            actorRole = ActorRole.HERO,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE,
-            characterGender = CharacterGender.FEMALE,
-            characterAge = CharacterAge.YOUNG_ADULT,
-            characterOutfit = CharacterOutfit.HOODIE,
-            outfitColorHex = "#E11D48",
-            hairColorHex = "#111827",
-            handProp = HandProp.MONEY_BAG
-        )
-        val humanStoryScene2 = humanStoryScene1.copy(
-            sceneId = 2,
-            actorRole = ActorRole.CHICKEN_MENTOR,
-            characterGender = null,
-            characterOutfit = null,
-            outfitColorHex = "",
-            tagalogNarration = "Magtabi agad ng ₱500 para sa emergency fund!"
-        )
-        assertTrue(MotionHtmlDirector.shouldRenderAsHuman(humanStoryScene2))
-        val explicitChickenScene = humanStoryScene2.copy(
-            tagalogNarration = "Ang kuwento ng matalinong manok sa bukid!"
-        )
-        assertFalse(MotionHtmlDirector.shouldRenderAsHuman(explicitChickenScene))
-
-        val locked = MotionHtmlDirector.resolveLockedProfiles(listOf(humanStoryScene1, humanStoryScene2))
-        assertEquals(CharacterGender.FEMALE, locked[ActorRole.HERO]?.gender)
-        assertEquals("#E11D48", locked[ActorRole.HERO]?.outfitColorHex)
-
-        // 5. Viral 1-2 word caption chunking + crimson/yellow tone classification
-        val chunks = MotionHtmlDirector.buildViralCaptionChunks(
-            wordTimings = listOf(
-                WordTiming("ubos", 0.0, 300.0),
-                WordTiming("ang", 300.0, 500.0),
-                WordTiming("₱500", 500.0, 900.0),
-                WordTiming("ipon", 900.0, 1300.0)
-            ),
-            fallbackNarration = "",
-            sceneStartMs = 0.0,
-            sceneEndMs = 1500.0
-        )
-        assertEquals(2, chunks.size)
-        assertTrue(chunks.all { it.tokens.size in 1..2 })
-        assertEquals("UBOS", chunks[0].tokens[0].text)
-        assertEquals(ViralCaptionTone.DANGER, chunks[0].tokens[0].tone)
-        assertEquals("₱500", chunks[1].tokens[0].text)
-        assertEquals(ViralCaptionTone.ACCENT, chunks[1].tokens[0].tone)
-
-        // 6. Deterministic HTML5/SVG document generation with seekToTime & XSS escaping
-        val timelineScenes = listOf(
-            TimelineScene(
-                scene = humanStoryScene1.copy(calloutBanner = "UBOS </script> SAHOD?"),
-                startMs = 0.0,
-                endMs = 3000.0,
-                wordTimings = emptyList()
-            )
-        )
-        val html = MotionHtmlDirector.buildHtmlDocument(
+        // 4. UserMediaPreviewBuilder generates clean template-free Obsidian preview with user media hooks
+        val timelineScenes = plainParsed.scenes.mapIndexed { idx, sc ->
+            TimelineScene(scene = sc, startMs = idx * 3000.0, endMs = (idx + 1) * 3000.0, wordTimings = emptyList())
+        }
+        val previewHtml = UserMediaPreviewBuilder.buildHtmlDocument(
             scenes = timelineScenes,
-            style = AnimationStyle.ATMOSPHERIC_2D_STORY,
-            totalDurationMs = 3000.0
+            title = "My <Test> Story",
+            aspectRatio = VideoAspectRatio.PORTRAIT_9_16
         )
-        assertTrue(html.contains("window.seekToTime = function(seconds)"))
-        assertTrue(html.contains("viewBox=\"0 0 1080 1920\""))
-        assertTrue(html.contains("transform=\"translate(540, 1420)\""))
-        assertTrue(html.contains("#FFD60A"))
-        assertTrue(html.contains("#FF453A"))
-        assertTrue(html.contains("#0B0E14"))
-        assertTrue(html.contains("cinema-grain-rect"))
-        assertTrue(html.contains("opacity=\"0.035\""))
-        assertTrue(html.contains("rim-light-grad"))
-        assertTrue(html.contains("editorial-hook-overlay"))
-        assertTrue(html.contains("subBeatZoom"))
-        assertFalse(html.contains("UBOS </script>"))
+        assertTrue(previewHtml.contains("id=\"media-stage\""))
+        assertTrue(previewHtml.contains("#07080B"))
+        assertTrue(previewHtml.contains("window.TF_VIDEOS"))
+        assertTrue(previewHtml.contains("window.TF_IMAGES"))
+        assertTrue(previewHtml.contains("window.seekToTime = function(seconds)"))
+        assertTrue(previewHtml.contains("window.setAspectRatio = function(ratio)"))
+        assertTrue(previewHtml.contains("window.setSceneTimings = function(newDurations)"))
+        assertTrue(previewHtml.contains("My &lt;Test&gt; Story"))
+        assertFalse(previewHtml.contains("CHICKEN_MENTOR"))
+        assertFalse(previewHtml.contains("gsap-inline"))
     }
 
     @Test
-    fun `cutawayPresetTemplateNoDefaultHostSfxMixerAndViralLoopWork`() {
-        // 1. No default standing host character unless explicitly requested or story mentions person/animal
+    fun `sfxMixerJsonHudFieldsAndCoverHelperWork`() {
         val systemScene = SceneScript(
             sceneId = 1,
             tagalogNarration = "Paano gumagana ang solar panel at water pump sa bahay?",
@@ -1432,38 +1037,6 @@ class ToonForgeCoreTest {
             lightingState = LightingState.RAIN_STORM,
             sfxCues = listOf("DING_SUCCESS", "WHOOSH_CUT")
         )
-        assertFalse(MotionHtmlDirector.shouldRenderCharacter(systemScene, MotionPresetEngine.CUTAWAY_SYSTEM))
-        assertFalse(MotionHtmlDirector.shouldRenderCharacter(systemScene, MotionPresetEngine.ATMOSPHERIC_2D))
-        assertTrue(MotionHtmlDirector.shouldRenderCharacter(systemScene.copy(hasCharacter = true), MotionPresetEngine.CUTAWAY_SYSTEM))
-        assertTrue(
-            MotionHtmlDirector.shouldRenderCharacter(
-                systemScene.copy(tagalogNarration = "May matandang lola na nag-aayos ng tubo sa hardin."),
-                MotionPresetEngine.ATMOSPHERIC_2D
-            )
-        )
-
-        // 2. CutawayExplainerTemplate.html builds complete 1080x1920 cutaway HTML with path-flow & cinema post-FX
-        val cutawayTimeline = listOf(
-            TimelineScene(
-                scene = systemScene,
-                startMs = 0.0,
-                endMs = 3600.0,
-                wordTimings = emptyList()
-            )
-        )
-        val cutawayHtml = MotionHtmlDirector.buildHtmlDocument(
-            scenes = cutawayTimeline,
-            style = AnimationStyle.CROSS_SECTION,
-            totalDurationMs = 3600.0
-        )
-        assertTrue(cutawayHtml.contains("window.seekToTime = function(seconds)"))
-        assertTrue(cutawayHtml.contains("tank-left-clip"))
-        assertTrue(cutawayHtml.contains("pointAlongSegments"))
-        assertTrue(cutawayHtml.contains("cinema-grain-rect"))
-        assertTrue(cutawayHtml.contains("opacity=\"0.035\""))
-        assertTrue(cutawayHtml.contains("RAIN_STORM"))
-        assertTrue(cutawayHtml.contains("SOLAR OUTPUT"))
-        assertTrue(cutawayHtml.contains("4800"))
 
         // 3. JsonSanitizer parses hud_unit, hud_value_from, hud_value_to, has_character, lighting_state, and sfx
         val jsonPayload = """
@@ -1528,47 +1101,8 @@ class ToonForgeCoreTest {
     }
 
     @Test
-    fun `placeholderGraphicsRemovedAndBespokeSvgCustomHtmlHybridWorks`() {
-        // 1. Verify NO Play-button icon or generic renderThemeDetails exist in MotionHtmlDirector
-        val scene = SceneScript(
-            sceneId = 1,
-            tagalogNarration = "Tingnan kung paano gumagana ang solar battery inverter sa bahay.",
-            backgroundPrompt = "solar panel roof diagram",
-            cameraMotion = CameraMotion.ZOOM_IN,
-            actorRole = ActorRole.NARRATOR,
-            actorAction = ActorAction.TALK_BOUNCE,
-            worldFx = WorldFx.NONE,
-            hasCharacter = false,
-            customSvg = """
-                <svg viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
-                  <path id="solar-wire" d="M220,520 L540,780 L840,780" stroke="#FACC15" stroke-width="6" fill="none" />
-                  <circle class="flow-pulse" data-path="#solar-wire" r="8" fill="#38BDF8" />
-                  <script>alert('xss')</script>
-                </svg>
-            """.trimIndent()
-        )
-        val html = MotionHtmlDirector.buildHtmlDocument(
-            scenes = listOf(TimelineScene(scene = scene, startMs = 0.0, endMs = 3500.0, wordTimings = emptyList())),
-            style = AnimationStyle.ATMOSPHERIC_2D_STORY,
-            totalDurationMs = 3500.0
-        )
-        assertFalse(html.contains("-28,-30 48,15 -28,60"))
-        assertFalse(html.contains("function renderThemeDetails"))
-        assertTrue(html.contains("id=\"custom-svg-layer\""))
-        assertTrue(html.contains("id=\"flow-overlay-layer\""))
-        assertTrue(html.contains("elBackdropImg.setAttribute(\"opacity\", \"1\")"))
-        assertTrue(html.contains("customSvg"))
-
-        val cutawayHtml = MotionHtmlDirector.buildHtmlDocument(
-            scenes = listOf(TimelineScene(scene = scene, startMs = 0.0, endMs = 3500.0, wordTimings = emptyList())),
-            style = AnimationStyle.CROSS_SECTION,
-            totalDurationMs = 3500.0
-        )
-        assertFalse(cutawayHtml.contains("M-80,930"))
-        assertTrue(cutawayHtml.contains("id=\"custom-svg-layer\""))
-        assertTrue(cutawayHtml.contains(".flow-pulse"))
-
-        // 2. JsonSanitizer parses & sanitizes custom_svg safely (strips <script>, preserves vector primitives)
+    fun `bespokeSvgSanitizationAndCustomHtmlSvgDirectPassthroughWork`() {
+        // 1. JsonSanitizer parses & sanitizes custom_svg safely (strips <script>, preserves vector primitives)
         val jsonWithSvg = """
             {"scenes":[{
               "scene_id": 1,
@@ -1924,15 +1458,6 @@ class ToonForgeCoreTest {
         assertEquals(200.0, sanitizedTimings[0].startMs, 0.01)
         assertEquals(700.0, sanitizedTimings[1].startMs, 0.01)
 
-        val chunks = MotionHtmlDirector.buildViralCaptionChunks(
-            wordTimings = rawTimings,
-            fallbackNarration = "[whispers] Huwag gastos!",
-            sceneStartMs = 0.0,
-            sceneEndMs = 1500.0
-        )
-        val renderedTokens = chunks.flatMap { c -> c.tokens.map { it.text } }
-        assertEquals(listOf("HUWAG", "GASTOS!"), renderedTokens)
-
         // Alignment characters containing [excited] should be skipped cleanly without shifting spoken word times
         val alignmentChars = "[excited] Ok".toCharArray().map { it.toString() }
         val alignmentJson = JSONObject().apply {
@@ -2060,7 +1585,7 @@ class ToonForgeCoreTest {
         assertTrue(fitMegaWord.maxLineWidthPx <= 1080f * 0.86f + 0.5f)
         assertTrue(fitMegaWord.fontSizePx < fitPortraitShort.fontSizePx)
 
-        // 5. WebView aspect ratio script + MotionHtmlDirector 16:9 HTML + raw <svg> wrapper
+        // 5. WebView aspect ratio script + UserMediaPreviewBuilder 16:9 HTML + raw <svg> wrapper
         val aspectJs = WebViewFrameRenderer.buildSetAspectRatioScript("16:9")
         assertTrue(aspectJs.contains("window.setAspectRatio('16:9')"))
 
@@ -2072,38 +1597,20 @@ class ToonForgeCoreTest {
                 wordTimings = emptyList()
             )
         }
-        val wideHtml = MotionHtmlDirector.buildHtmlDocument(
+        val wideHtml = UserMediaPreviewBuilder.buildHtmlDocument(
             scenes = timelineScenes,
-            style = AnimationStyle.ATMOSPHERIC_2D_STORY,
-            totalDurationMs = 8000.0,
             aspectRatio = VideoAspectRatio.LANDSCAPE_16_9
         )
-        assertTrue(wideHtml.contains("viewBox=\"0 0 1920 1080\""))
+        assertTrue(wideHtml.contains("width=\"1920\" height=\"1080\""))
         assertTrue(wideHtml.contains("window.setAspectRatio"))
-        assertTrue(wideHtml.contains("STAGE_W * 0.86"))
+        assertTrue(wideHtml.contains("window.seekToTime"))
 
         val wrappedSvg = DirectStoryboardParser.buildCustomHtmlDocumentIfNeeded("<svg viewBox=\"0 0 1080 1920\"></svg>")
         assertTrue(wrappedSvg.contains("window.setAspectRatio"))
     }
 
     @Test
-    fun `studioRendererAssetMultiNicheJsonDirectorBridgeAndDigitSanitizerWork`() {
-        // 1. Permanent offline studio_renderer.html loads and contains GSAP + all required hooks/rigs/safe-zones
-        val rendererHtml = StudioRendererBridge.loadStudioRendererTemplate(null)
-        assertTrue(rendererHtml.contains("masterTimeline.seek"))
-        assertTrue(rendererHtml.contains("window.loadEpisodeJSON"))
-        assertTrue(rendererHtml.contains("window.setAspectRatio"))
-        assertTrue(rendererHtml.contains("window.setSceneTimings"))
-        assertTrue(rendererHtml.contains("window.seekToTime"))
-        assertTrue(rendererHtml.contains("window.STORYBOARD_SCENES"))
-        assertTrue(rendererHtml.contains("anatomy_cutaway"))
-        assertTrue(rendererHtml.contains("rain_storm"))
-        assertTrue(rendererHtml.contains("poof_smoke_stars"))
-        assertTrue(rendererHtml.contains("nerve_sparks"))
-        // Top HUD y=155 / y=205 and 1.5s ending hold buffer
-        assertTrue(rendererHtml.contains("155"))
-        assertTrue(rendererHtml.contains("205"))
-        assertTrue(rendererHtml.contains("1.5"))
+    fun `multiNicheJsonParserBatchSerializationAndDigitSanitizerWork`() {
 
         // 2. JsonSanitizer parses Studio Episode Choreography JSON cleanly
         val studioChoreographyJson = """
@@ -2153,33 +1660,7 @@ class ToonForgeCoreTest {
         assertEquals(2, parsedStudioScenes[0].actors.size)
         assertEquals("rain_storm", parsedStudioScenes[1].fxKey)
 
-        // 4. StudioRendererBridge injects <script id="episode-data"> before <script id="gsap-inline">
-        val timelineScenes = parsedStudioScenes.mapIndexed { idx, sc ->
-            TimelineScene(sc, idx * 3500.0, (idx + 1) * 3500.0, emptyList())
-        }
-        val doc = StudioRendererBridge.buildStudioHtmlDocument(
-            scenes = timelineScenes,
-            niche = StoryNiche.MATALINONG_DAGA,
-            aspectRatio = VideoAspectRatio.PORTRAIT_9_16
-        )
-        val dataIdx = doc.indexOf("<script id=\"episode-data\"")
-        val gsapIdx = doc.indexOf("<script id=\"gsap-inline\">")
-        assertTrue(dataIdx >= 0)
-        assertTrue(gsapIdx > dataIdx)
-        val episodeJsonStr = StudioRendererBridge.buildEpisodeJson(
-            scenes = timelineScenes,
-            niche = StoryNiche.MATALINONG_DAGA,
-            aspectRatio = VideoAspectRatio.LANDSCAPE_16_9
-        )
-        val epJson = JSONObject(episodeJsonStr)
-        assertEquals("matalinong_daga", epJson.getString("niche"))
-        assertEquals("16:9", epJson.getString("aspectRatio"))
-        assertEquals(2, epJson.getJSONArray("scenes").length())
-
-        val loadEpisodeJs = WebViewFrameRenderer.buildLoadEpisodeJsonScript(episodeJsonStr)
-        assertTrue(loadEpisodeJs.contains("window.loadEpisodeJSON"))
-
-        // 5. RenderBatchItem roundtrip preserves selected StoryNiche
+        // 3. RenderBatchItem roundtrip preserves selected StoryNiche and attached sceneImageUris / importedClipUris
         val batchItems = listOf(
             RenderBatchItem(
                 topic = "Nerve Signal Test",
@@ -2190,7 +1671,8 @@ class ToonForgeCoreTest {
                 importedClipUris = emptyList(),
                 scriptSourceModeOverride = ScriptSourceMode.DIRECT_SCRIPT,
                 directScriptOverride = "",
-                niche = StoryNiche.ZACK_EXPLAINER
+                niche = StoryNiche.ZACK_EXPLAINER,
+                sceneImageUris = mapOf(2 to "file:///sdcard/photo2.jpg", 4 to "file:///sdcard/photo4.png")
             )
         )
         val roundtrip = VideoGenerationService.deserializeBatchItemsFromJson(
@@ -2198,6 +1680,11 @@ class ToonForgeCoreTest {
         )
         assertEquals(1, roundtrip.size)
         assertEquals(StoryNiche.ZACK_EXPLAINER, roundtrip[0].niche)
+        assertTrue(roundtrip[0].importedClipUris.isEmpty())
+        assertEquals(
+            mapOf(2 to "file:///sdcard/photo2.jpg", 4 to "file:///sdcard/photo4.png"),
+            roundtrip[0].sceneImageUris
+        )
 
         // 6. Strict Client-Side TTS Digit Sanitizer guarantees ZERO ASCII digits sent to ElevenLabs
         val digitInputs = listOf(
@@ -2307,13 +1794,14 @@ class ToonForgeCoreTest {
         val preparedHeadless = WebViewFrameRenderer.prepareHtmlForWebView(headlessHtml)
         assertTrue(preparedHeadless.contains("<script src=\"three.min.js\"></script>"))
 
-        // 6. studio_renderer.html stays untouched by Three.js injection and keeps all GSAP/storyboard hooks
-        val studioHtml = StudioRendererBridge.loadStudioRendererTemplate(null)
-        val preparedStudio = WebViewFrameRenderer.prepareHtmlForWebView(studioHtml)
-        assertEquals(studioHtml, preparedStudio)
-        assertTrue(studioHtml.contains("window.STORYBOARD_SCENES"))
-        assertTrue(studioHtml.contains("window.setAspectRatio"))
-        assertTrue(studioHtml.contains("window.setSceneTimings"))
-        assertTrue(studioHtml.contains("window.seekToTime"))
+        // 6. UserMediaPreviewBuilder output gets TF_IMAGES/TF_VIDEOS bootstrap without unnecessary Three.js injection
+        val previewDoc = UserMediaPreviewBuilder.buildHtmlDocument(emptyList())
+        val preparedPreview = WebViewFrameRenderer.prepareHtmlForWebView(previewDoc)
+        assertFalse(preparedPreview.contains("three.min.js"))
+        assertTrue(preparedPreview.contains("tf-images-bootstrap"))
+        assertTrue(preparedPreview.contains("tf-videos-bootstrap"))
+        assertTrue(previewDoc.contains("window.setAspectRatio"))
+        assertTrue(previewDoc.contains("window.setSceneTimings"))
+        assertTrue(previewDoc.contains("window.seekToTime"))
     }
 }

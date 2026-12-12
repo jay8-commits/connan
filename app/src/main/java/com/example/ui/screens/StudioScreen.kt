@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -109,6 +112,7 @@ import com.example.data.BuiltInPrompts
 import com.example.script.DirectStoryboardParser
 import com.example.model.BgmSourceMode
 import com.example.model.PipelineStep
+import com.example.model.SceneMediaType
 import com.example.model.SceneVideoAttachment
 import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
@@ -188,11 +192,20 @@ fun StudioScreen(
         }
     )
 
-    val sceneVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+    val sceneMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                viewModel.attachSceneVideoClip(targetSceneVideoId, uri)
+                viewModel.attachSceneMediaClip(targetSceneVideoId, uri)
+            }
+        }
+    )
+
+    val bulkSceneMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(20),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                viewModel.attachMultipleSceneMedia(uris, startSceneId = 1)
             }
         }
     )
@@ -298,10 +311,6 @@ fun StudioScreen(
                             )
                         },
                         onAutoPaste = ::handleAutoPasteFromClipboard,
-                        onCopyTemplate = {
-                            clipboardManager.setText(AnnotatedString(DirectStoryboardParser.COPY_JSON_TEMPLATE))
-                            viewModel.notifyMessage("Copied JSON storyboard template to clipboard")
-                        },
                         onOpenPreview = onOpenPreviewTab,
                         onClear = { viewModel.updateDirectScriptText("") }
                     )
@@ -339,7 +348,14 @@ fun StudioScreen(
                         attachedClips = settings.sceneVideoClips,
                         extractingSceneId = extractingSceneVideoId,
                         onAttachClipClick = {
-                            sceneVideoLauncher.launch(arrayOf("video/mp4", "video/*"))
+                            sceneMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        onBulkAttachClick = {
+                            bulkSceneMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
                         },
                         onRemoveClip = { viewModel.removeSceneVideoClip(it) },
                         onClearAll = { viewModel.clearSceneVideoClips() }
@@ -1100,7 +1116,6 @@ private fun DirectScriptInputCard(
     onScriptChange: (String) -> Unit,
     onImportFile: () -> Unit,
     onAutoPaste: () -> Unit,
-    onCopyTemplate: () -> Unit,
     onOpenPreview: () -> Unit,
     onClear: () -> Unit
 ) {
@@ -1310,31 +1325,6 @@ private fun DirectScriptInputCard(
                         softWrap = false
                     )
                 }
-
-                OutlinedButton(
-                    onClick = onCopyTemplate,
-                    border = BorderStroke(1.dp, StudioOutlineSpecular),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("copy_json_template_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy JSON Template",
-                        tint = ForgeMint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "Template",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ForgeMint,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
             }
         }
     }
@@ -1350,6 +1340,7 @@ private fun SceneClipsAccordionCard(
     attachedClips: List<SceneVideoAttachment>,
     extractingSceneId: Int?,
     onAttachClipClick: () -> Unit,
+    onBulkAttachClick: () -> Unit,
     onRemoveClip: (Int) -> Unit,
     onClearAll: () -> Unit
 ) {
@@ -1400,14 +1391,14 @@ private fun SceneClipsAccordionCard(
                     }
                     Column {
                         Text(
-                            text = "Scene Clips (12fps)",
+                            text = "Scene Media (Videos & Photos)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Attach CCTV / MP4 B-roll clips per scene",
+                            text = "Attach MP4 videos or JPG/PNG photos per scene",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -1428,7 +1419,7 @@ private fun SceneClipsAccordionCard(
                         )
                     ) {
                         Text(
-                            text = if (attachedClips.isEmpty()) "0 Clips" else "${attachedClips.size} Attached",
+                            text = if (attachedClips.isEmpty()) "0 Media" else "${attachedClips.size} Attached",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (attachedClips.isNotEmpty()) ForgeCyan else TextSecondary,
                             fontWeight = FontWeight.SemiBold,
@@ -1537,7 +1528,7 @@ private fun SceneClipsAccordionCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Extracting Scene $extractingSceneId (12fps)...",
+                                text = "Preparing Scene $extractingSceneId Media...",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ForgeCyan,
                                 fontWeight = FontWeight.Bold,
@@ -1547,25 +1538,60 @@ private fun SceneClipsAccordionCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.FileUpload,
-                                contentDescription = "Attach Scene Video Clip",
+                                contentDescription = "Attach Video or Photo to Scene",
                                 tint = ForgeCyan,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Attach MP4 Clip (Scene $selectedSceneId)",
+                                text = "Attach Video / Photo (Scene $selectedSceneId)",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = ForgeCyan,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onBulkAttachClick,
+                        enabled = extractingSceneId == null,
+                        border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ForgeGold.copy(alpha = 0.08f),
+                            contentColor = ForgeGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("bulk_attach_scene_media_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Collections,
+                            contentDescription = "Bulk Add Videos and Photos",
+                            tint = ForgeGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Bulk Add Videos & Photos (Scenes 1..N)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ForgeGold,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     if (attachedClips.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             attachedClips.sortedBy { it.sceneId }.forEach { clip ->
+                                val isPhoto = clip.mediaType == SceneMediaType.IMAGE
+                                val badgeColor = if (isPhoto) ForgeGold else ForgeCyan
                                 Surface(
                                     color = StudioSurfaceElevated,
                                     shape = RoundedCornerShape(10.dp),
@@ -1575,10 +1601,31 @@ private fun SceneClipsAccordionCard(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        Icon(
+                                            imageVector = if (isPhoto) Icons.Rounded.Image else Icons.Rounded.Videocam,
+                                            contentDescription = if (isPhoto) "Photo attachment" else "Video attachment",
+                                            tint = badgeColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Surface(
+                                            color = badgeColor.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(0.6.dp, badgeColor.copy(alpha = 0.4f))
+                                        ) {
+                                            Text(
+                                                text = if (isPhoto) "PHOTO" else "VIDEO",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                         Text(
                                             text = "Scene #${clip.sceneId} • ${clip.displayName}",
                                             style = MaterialTheme.typography.bodySmall,
@@ -1595,7 +1642,7 @@ private fun SceneClipsAccordionCard(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Remove Scene ${clip.sceneId} video clip",
+                                                contentDescription = "Remove Scene ${clip.sceneId} media",
                                                 tint = TextSecondary,
                                                 modifier = Modifier.size(18.dp)
                                             )
@@ -1615,12 +1662,12 @@ private fun SceneClipsAccordionCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Clear attached scene videos",
+                                        contentDescription = "Clear attached scene media",
                                         tint = TextSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Clear Clips", color = TextSecondary, maxLines = 1, softWrap = false)
+                                    Text("Clear Media", color = TextSecondary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

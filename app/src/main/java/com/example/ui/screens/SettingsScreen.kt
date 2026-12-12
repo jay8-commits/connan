@@ -110,7 +110,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val previewCustomSprites by viewModel.previewCustomSprites.collectAsStateWithLifecycle()
     val isCheckingCredits by viewModel.isCheckingCredits.collectAsStateWithLifecycle()
 
     val detectedVoices by viewModel.detectedVoices.collectAsStateWithLifecycle()
@@ -871,16 +870,6 @@ fun SettingsScreen(
                 onAddSpeaker = { viewModel.addSecondarySpeaker(it) },
                 onRemoveSpeaker = { viewModel.removeSecondarySpeaker(it) },
                 onResetDefaults = { viewModel.resetSecondarySpeakers() }
-            )
-
-            // 4. CUSTOM PNG CHARACTER SPRITE MANAGER
-            CharacterSpriteManagerCard(
-                customSpritePaths = settings.customSpritePaths,
-                previewSprites = previewCustomSprites,
-                stickerOutlineEnabled = settings.spriteStickerOutline,
-                onImportSprite = { role, uri -> viewModel.importCharacterSprite(role, uri) },
-                onRemoveSprite = { role -> viewModel.removeCharacterSprite(role) },
-                onToggleStickerOutline = { viewModel.setSpriteStickerOutline(it) }
             )
 
             // 4B. 48 kHz AUDIO MASTERING & NICHE PRESETS

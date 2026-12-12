@@ -51,7 +51,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -338,18 +337,6 @@ private fun ExtraVoiceSlotItemCard(
     }
     var newSpeakerDraft by remember(slot.id) { mutableStateOf("") }
     var pickerExpanded by remember(slot.id, activeProvider) { mutableStateOf(false) }
-
-    LaunchedEffect(slot.label) {
-        if (labelDraft != slot.label && slot.label.isNotBlank()) {
-            labelDraft = slot.label
-        }
-    }
-    val externalVoice = slot.effectiveVoiceFor(activeProvider)
-    LaunchedEffect(externalVoice) {
-        if (voiceDraft != externalVoice) {
-            voiceDraft = externalVoice
-        }
-    }
 
     Surface(
         color = StudioSurfaceElevated,

@@ -21,6 +21,7 @@ import com.example.model.ExtraVoiceSlot
 import com.example.model.PronunciationEntry
 import com.example.model.Safe3dMode
 import com.example.model.Safe3dTier
+import com.example.model.SceneMediaType
 import com.example.model.SceneVideoAttachment
 import com.example.model.StudioSettings
 import com.example.model.TtsProviderType
@@ -393,6 +394,71 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun updateExtraVoiceSlotLabel(slotId: String, label: String) {
+        val cleanLabel = label.replace("\r", "").replace("\n", "").trim()
+        if (cleanLabel.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+            val next = current.map { slot ->
+                if (slot.id == slotId) slot.copy(label = cleanLabel) else slot
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
+    suspend fun updateExtraVoiceSlotVoice(slotId: String, provider: TtsProviderType, voice: String) {
+        val cleanVoice = cleanCredential(voice)
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+            val next = current.map { slot ->
+                if (slot.id == slotId) {
+                    when (provider) {
+                        TtsProviderType.ELEVEN_LABS -> slot.copy(elevenLabsVoiceId = cleanVoice)
+                        TtsProviderType.EDGE_VOICE -> slot.copy(edgeVoice = cleanVoice)
+                        TtsProviderType.PHONE_VOICE -> slot.copy(phoneVoice = cleanVoice)
+                    }
+                } else {
+                    slot
+                }
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
+    suspend fun addExtraVoiceSlotSpeakers(slotId: String, tokens: List<String>) {
+        if (tokens.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+            val next = current.map { slot ->
+                if (slot.id == slotId) {
+                    slot.copy(speakerNames = ExtraVoiceSlot.normalizeSpeakerTags(slot.speakerNames + tokens))
+                } else {
+                    slot
+                }
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
+    suspend fun removeExtraVoiceSlotSpeaker(slotId: String, speakerName: String) {
+        val target = speakerName.trim()
+        context.settingsDataStore.edit { prefs ->
+            val current = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
+            val next = current.map { slot ->
+                if (slot.id == slotId) {
+                    slot.copy(
+                        speakerNames = slot.speakerNames.filterNot {
+                            it.equals(target, ignoreCase = true)
+                        }
+                    )
+                } else {
+                    slot
+                }
+            }
+            prefs[Keys.EXTRA_VOICE_SLOTS_JSON] = ExtraVoiceSlot.toJsonArray(next).toString()
+        }
+    }
+
     suspend fun removeExtraVoiceSlot(slotId: String) {
         context.settingsDataStore.edit { prefs ->
             val next = parseExtraVoiceSlots(prefs[Keys.EXTRA_VOICE_SLOTS_JSON])
@@ -533,10 +599,20 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun upsertSceneVideoClip(attachment: SceneVideoAttachment) {
+        upsertSceneVideoClips(listOf(attachment))
+    }
+
+    suspend fun upsertSceneVideoClips(attachments: List<SceneVideoAttachment>) {
+        if (attachments.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
+            val replacedIds = attachments.map { it.sceneId }.toSet()
             val current = parseSceneVideoClips(prefs[Keys.SCENE_VIDEO_CLIPS_JSON])
-                .filterNot { it.sceneId == attachment.sceneId }
-            val updated = (current + attachment).sortedBy { it.sceneId }
+                .filterNot { it.sceneId in replacedIds }
+            val dedupNew = attachments
+                .filter { it.sceneId > 0 && it.uriString.isNotBlank() }
+                .associateBy { it.sceneId }
+                .values
+            val updated = (current + dedupNew).sortedBy { it.sceneId }
             prefs[Keys.SCENE_VIDEO_CLIPS_JSON] = serializeSceneVideoClips(updated)
         }
     }
@@ -564,9 +640,18 @@ class SettingsDataStore(private val context: Context) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val sceneId = obj.optInt("sceneId", 0)
                     val uri = obj.optString("uriString", "").trim()
-                    val name = obj.optString("displayName", "").trim().ifBlank { "scene_${sceneId}.mp4" }
+                    val mediaType = SceneMediaType.fromRaw(obj.optString("mediaType", ""))
+                    val defaultExt = if (mediaType == SceneMediaType.IMAGE) "jpg" else "mp4"
+                    val name = obj.optString("displayName", "").trim().ifBlank { "scene_${sceneId}.$defaultExt" }
                     if (sceneId > 0 && uri.isNotEmpty()) {
-                        add(SceneVideoAttachment(sceneId = sceneId, uriString = uri, displayName = name))
+                        add(
+                            SceneVideoAttachment(
+                                sceneId = sceneId,
+                                uriString = uri,
+                                displayName = name,
+                                mediaType = mediaType
+                            )
+                        )
                     }
                 }
             }.sortedBy { it.sceneId }
@@ -581,6 +666,7 @@ class SettingsDataStore(private val context: Context) {
                     put("sceneId", item.sceneId)
                     put("uriString", item.uriString)
                     put("displayName", item.displayName)
+                    put("mediaType", item.mediaType.name)
                 }
             )
         }

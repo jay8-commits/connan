@@ -342,4 +342,47 @@ class ImageAssetRepositoryTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun localAttachedSceneImagesPrioritizeLocalUriRequests() {
+        val scenes = listOf(
+            com.example.model.SceneScript(
+                sceneId = 1,
+                tagalogNarration = "Unang eksena may attached local photo kahit may imageQuery.",
+                backgroundPrompt = "city",
+                cameraMotion = com.example.model.CameraMotion.ZOOM_IN,
+                actorRole = com.example.model.ActorRole.NARRATOR,
+                actorAction = com.example.model.ActorAction.TALK_BOUNCE,
+                worldFx = com.example.model.WorldFx.NONE,
+                imageQuery = "manila skyline",
+                imageSource = "wikimedia"
+            ),
+            com.example.model.SceneScript(
+                sceneId = 2,
+                tagalogNarration = "Pangalawang eksena may attached local photo lang.",
+                backgroundPrompt = "room",
+                cameraMotion = com.example.model.CameraMotion.PAN_LEFT,
+                actorRole = com.example.model.ActorRole.NARRATOR,
+                actorAction = com.example.model.ActorAction.TALK_BOUNCE,
+                worldFx = com.example.model.WorldFx.NONE
+            )
+        )
+
+        val requests = ImageAssetRepository.extractSceneImageRequests(
+            htmlDocument = null,
+            scenes = scenes,
+            attachedSceneImages = mapOf(
+                1 to "file:///data/user/0/com.example/files/scene_media/scene1.jpg",
+                2 to "file:///data/user/0/com.example/files/scene_media/scene2.png"
+            )
+        )
+
+        assertEquals(2, requests.size)
+        assertEquals(1, requests[0].sceneId)
+        assertEquals("file:///data/user/0/com.example/files/scene_media/scene1.jpg", requests[0].localUriString)
+        assertEquals("manila skyline", requests[0].imageQuery)
+        assertEquals(2, requests[1].sceneId)
+        assertEquals("local", requests[1].imageSource)
+        assertEquals("file:///data/user/0/com.example/files/scene_media/scene2.png", requests[1].localUriString)
+    }
 }

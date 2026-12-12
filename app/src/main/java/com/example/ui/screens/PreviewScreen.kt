@@ -89,6 +89,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CaptionPillStyle
 import com.example.model.CaptionStylePreset
+import com.example.model.SceneMediaType
 import com.example.model.VideoAspectRatio
 import com.example.model.WordTiming
 import com.example.render.KaraokeCaptionRenderer
@@ -184,18 +185,28 @@ fun PreviewScreen(
         if (trimmed.isEmpty()) null else DirectStoryboardParser.parse(rawInput = trimmed, style = selectedStyle)
     }
 
-    val previewImageRequests = remember(scriptContentHash) {
+    val attachedSceneImageUris = remember(settings.sceneVideoClips) {
+        settings.sceneVideoClips
+            .filter { it.mediaType == SceneMediaType.IMAGE }
+            .associate { it.sceneId to it.uriString }
+    }
+    val previewImageRequests = remember(scriptContentHash, attachedSceneImageUris) {
         val parsed = scriptMediaParsed ?: return@remember emptyList()
         ImageAssetRepository.extractSceneImageRequests(
             htmlDocument = parsed.customHtmlDocument,
-            scenes = parsed.scenes
+            scenes = parsed.scenes,
+            attachedSceneImages = attachedSceneImageUris
         )
     }
-    val imageRequestKey = remember(scriptContentHash, previewImageRequests, settings.effectivePexelsApiKey) {
+    val imageRequestKey = remember(scriptContentHash, attachedSceneImageUris, previewImageRequests, settings.effectivePexelsApiKey) {
         if (previewImageRequests.isEmpty()) {
             ""
         } else {
-            "${scriptContentHash}|${settings.effectivePexelsApiKey.hashCode()}"
+            val attachedImgSig = attachedSceneImageUris.entries
+                .sortedBy { it.key }
+                .joinToString(",") { "${it.key}=${it.value}" }
+                .hashCode()
+            "${scriptContentHash}|${attachedImgSig}|${settings.effectivePexelsApiKey.hashCode()}"
         }
     }
     var resolvedSceneImages by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
@@ -220,7 +231,9 @@ fun PreviewScreen(
     }
 
     val attachedSceneVideoUris = remember(settings.sceneVideoClips) {
-        settings.sceneVideoClips.associate { it.sceneId to it.uriString }
+        settings.sceneVideoClips
+            .filter { it.mediaType == SceneMediaType.VIDEO }
+            .associate { it.sceneId to it.uriString }
     }
     val previewVideoRequests = remember(scriptContentHash, attachedSceneVideoUris) {
         val parsed = scriptMediaParsed ?: return@remember emptyList()

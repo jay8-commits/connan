@@ -617,10 +617,23 @@ data class ImportedClipItem(
     val isVideo: Boolean
 )
 
+enum class SceneMediaType {
+    VIDEO,
+    IMAGE;
+
+    companion object {
+        fun fromRaw(raw: String?): SceneMediaType {
+            val clean = raw?.trim()?.uppercase() ?: return VIDEO
+            return entries.firstOrNull { it.name == clean } ?: VIDEO
+        }
+    }
+}
+
 data class SceneVideoAttachment(
     val sceneId: Int,
     val uriString: String,
-    val displayName: String
+    val displayName: String,
+    val mediaType: SceneMediaType = SceneMediaType.VIDEO
 )
 
 data class ElevenLabsKeyEntry(

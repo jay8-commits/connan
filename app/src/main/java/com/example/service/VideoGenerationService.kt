@@ -44,14 +44,12 @@ import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.model.WordTiming
 import com.example.net.NetworkPreflightHelper
-import com.example.render.CharacterSpriteProcessor
 import com.example.render.DeterministicVideoExporter
 import com.example.render.Doctor3dRunner
 import com.example.render.ExternalClipFrameSource
 import com.example.render.RenderHealthUtils
 import com.example.render.Safe3dSupport
 import com.example.render.StaticCheckSeverity
-import com.example.render.StudioRendererBridge
 import com.example.render.ThermalAction
 import com.example.render.ThermalCheckpointStopException
 import com.example.render.ThermalGuardTracker
@@ -109,6 +107,7 @@ data class RenderBatchItem(
     val burnCaptionsOverride: Boolean? = null,
     val exportSrtOverride: Boolean? = null,
     val sceneVideoUris: Map<Int, String> = emptyMap(),
+    val sceneImageUris: Map<Int, String> = emptyMap(),
     val extraVoiceSlots: List<com.example.model.ExtraVoiceSlot> = emptyList()
 )
 
@@ -212,6 +211,18 @@ class VideoGenerationService : Service() {
                                 }
                             )
                         }
+                        if (item.sceneImageUris.isNotEmpty()) {
+                            put(
+                                "scene_image_uris",
+                                JSONObject().apply {
+                                    item.sceneImageUris.forEach { (sid, uriStr) ->
+                                        if (sid > 0 && uriStr.isNotBlank()) {
+                                            put(sid.toString(), uriStr)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         if (item.extraVoiceSlots.isNotEmpty()) {
                             put(
                                 "extra_voice_slots",
@@ -278,6 +289,20 @@ class VideoGenerationService : Service() {
                                 }
                             }
                         }
+                        val sceneImageUris = buildMap {
+                            val mapObj = obj.optJSONObject("scene_image_uris")
+                            if (mapObj != null) {
+                                val keys = mapObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val sid = k.toIntOrNull() ?: continue
+                                    val uriStr = mapObj.optString(k, "").trim()
+                                    if (sid > 0 && uriStr.isNotEmpty()) {
+                                        put(sid, uriStr)
+                                    }
+                                }
+                            }
+                        }
                         val extraVoiceSlots = com.example.model.ExtraVoiceSlot.fromJsonArray(
                             obj.optJSONArray("extra_voice_slots")
                         )
@@ -301,6 +326,7 @@ class VideoGenerationService : Service() {
                                 burnCaptionsOverride = burnCaptionsOverride,
                                 exportSrtOverride = exportSrtOverride,
                                 sceneVideoUris = sceneVideoUris,
+                                sceneImageUris = sceneImageUris,
                                 extraVoiceSlots = extraVoiceSlots
                             )
                         )
@@ -891,6 +917,7 @@ class VideoGenerationService : Service() {
                 burnCaptionsOverride = activeBurnCaptions,
                 exportSrtOverride = activeExportSrt,
                 sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap(),
+                sceneImageUris = batchItemForRetry?.sceneImageUris ?: emptyMap(),
                 extraVoiceSlots = batchItemForRetry?.extraVoiceSlots ?: emptyList()
             )
             val retryItem = baseItem.copy(safe3dTierOverride = suggestedTier)
@@ -998,6 +1025,7 @@ class VideoGenerationService : Service() {
                     burnCaptionsOverride = activeBurnCaptions,
                     exportSrtOverride = activeExportSrt,
                     sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: emptyMap(),
+                    sceneImageUris = batchItemForRetry?.sceneImageUris ?: emptyMap(),
                     extraVoiceSlots = batchItemForRetry?.extraVoiceSlots ?: emptyList()
                 )
                 val alts = TtsProviderType.entries.filter { it != activeProviderType }.let { list ->
@@ -1453,7 +1481,12 @@ class VideoGenerationService : Service() {
                     captionStyleOverride = activeCaptionStyle,
                     burnCaptionsOverride = activeBurnCaptions,
                     exportSrtOverride = activeExportSrt,
-                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: settings.sceneVideoClips.associate { it.sceneId to it.uriString },
+                    sceneVideoUris = batchItemForRetry?.sceneVideoUris ?: settings.sceneVideoClips
+                        .filter { it.mediaType == com.example.model.SceneMediaType.VIDEO }
+                        .associate { it.sceneId to it.uriString },
+                    sceneImageUris = batchItemForRetry?.sceneImageUris ?: settings.sceneVideoClips
+                        .filter { it.mediaType == com.example.model.SceneMediaType.IMAGE }
+                        .associate { it.sceneId to it.uriString },
                     extraVoiceSlots = activeExtraVoiceSlots
                 )
                 val initialCp = RenderCheckpoint(
@@ -1490,7 +1523,36 @@ class VideoGenerationService : Service() {
             sceneStartMsList = stitchedAudio.sceneStartMs
             sceneEndMsList = stitchedAudio.sceneEndMs
 
-            // STEP 3: ART / CLIPS / BACKDROP PIPELINE
+            // STEP 3: USER MEDIA (VIDEOS & PHOTOS) / CUSTOM HTML STAGE
+            val effectiveAttachedVideoUris = LinkedHashMap<Int, String>().apply {
+                settings.sceneVideoClips
+                    .filter {
+                        it.mediaType == com.example.model.SceneMediaType.VIDEO &&
+                            it.sceneId > 0 &&
+                            it.uriString.isNotBlank()
+                    }
+                    .forEach { put(it.sceneId, it.uriString) }
+                batchItemForRetry?.sceneVideoUris?.forEach { (sid, uriStr) ->
+                    if (sid > 0 && uriStr.isNotBlank()) {
+                        put(sid, uriStr)
+                    }
+                }
+            }
+            val effectiveAttachedImageUris = LinkedHashMap<Int, String>().apply {
+                settings.sceneVideoClips
+                    .filter {
+                        it.mediaType == com.example.model.SceneMediaType.IMAGE &&
+                            it.sceneId > 0 &&
+                            it.uriString.isNotBlank()
+                    }
+                    .forEach { put(it.sceneId, it.uriString) }
+                batchItemForRetry?.sceneImageUris?.forEach { (sid, uriStr) ->
+                    if (sid > 0 && uriStr.isNotBlank()) {
+                        put(sid, uriStr)
+                    }
+                }
+            }
+
             val timelineScenes = mutableListOf<TimelineScene>()
             val previewScenes = mutableListOf<TimelineScene>()
 
@@ -1515,27 +1577,47 @@ class VideoGenerationService : Service() {
                     timelineScenes.add(ts)
                     previewScenes.add(ts)
                 }
-            } else if (productionMode == ProductionMode.CLIP_AUTO_EDITOR && importedClipUris.isNotEmpty()) {
+            } else {
+                val combinedSceneMediaUris = LinkedHashMap<Int, Uri>().apply {
+                    effectiveAttachedImageUris.forEach { (sid, uriStr) ->
+                        runCatching { Uri.parse(uriStr) }.getOrNull()?.let { put(sid, it) }
+                    }
+                    effectiveAttachedVideoUris.forEach { (sid, uriStr) ->
+                        runCatching { Uri.parse(uriStr) }.getOrNull()?.let { put(sid, it) }
+                    }
+                }
+                val hasUploadedMedia = combinedSceneMediaUris.isNotEmpty() || importedClipUris.isNotEmpty()
+                val clipSource = if (hasUploadedMedia) {
+                    ExternalClipFrameSource(
+                        context = applicationContext,
+                        clipUris = importedClipUris,
+                        targetWidth = videoWidth,
+                        targetHeight = videoHeight,
+                        sceneClipUris = combinedSceneMediaUris,
+                        sceneIdsInOrder = scenes.mapIndexed { idx, s ->
+                            s.sceneId.takeIf { it > 0 } ?: (idx + 1)
+                        }
+                    ).also { externalClipFrameSource = it }
+                } else {
+                    null
+                }
+                val thumbW = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 640 else 360
+                val thumbH = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 360 else 640
                 publish(
                     PipelineStep.ART,
                     0.2f,
                     0.46f,
-                    "Preparing ${importedClipUris.size} imported video/image clip(s) for Auto-HUD...",
+                    if (hasUploadedMedia) {
+                        "Preparing ${combinedSceneMediaUris.size + importedClipUris.size} uploaded scene media asset(s)..."
+                    } else {
+                        "Prepared ${scenes.size} clean stage scene(s) (no templates)..."
+                    },
                     sceneIdx = 0,
                     sceneCount = scenes.size
                 )
-                val clipSource = ExternalClipFrameSource(
-                    context = applicationContext,
-                    clipUris = importedClipUris,
-                    targetWidth = videoWidth,
-                    targetHeight = videoHeight
-                )
-                externalClipFrameSource = clipSource
-                val thumbW = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 640 else 360
-                val thumbH = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 360 else 640
                 scenes.forEachIndexed { idx, scene ->
                     currentCoroutineContext().ensureActive()
-                    val sampleThumb = clipSource.getFrameBitmap(idx, 100.0)?.let {
+                    val sampleThumb = clipSource?.getFrameBitmap(idx, 100.0)?.let {
                         Bitmap.createScaledBitmap(it, thumbW, thumbH, true)
                     }
                     val startMs = stitchedAudio.sceneStartMs[idx]
@@ -1562,35 +1644,11 @@ class VideoGenerationService : Service() {
                     publish(
                         PipelineStep.ART,
                         (idx + 1).toFloat() / scenes.size.toFloat(),
-                        0.46f + ((idx + 1).toFloat() / scenes.size.toFloat()) * 0.18f,
-                        "Indexed clip ${idx + 1}/${scenes.size}...",
+                        0.46f + ((idx + 1).toFloat() / scenes.size.toFloat()) * 0.14f,
+                        if (hasUploadedMedia) "Indexed scene media ${idx + 1}/${scenes.size}..." else "Prepared scene ${idx + 1}/${scenes.size}...",
                         sceneIdx = idx + 1,
                         sceneCount = scenes.size
                     )
-                }
-            } else {
-                publish(
-                    PipelineStep.ART,
-                    0.95f,
-                    0.60f,
-                    "Prepared ${scenes.size} GSAP 2.5D Vector Studio scenes...",
-                    sceneIdx = scenes.size,
-                    sceneCount = scenes.size
-                )
-                scenes.forEachIndexed { idx, scene ->
-                    currentCoroutineContext().ensureActive()
-                    val startMs = stitchedAudio.sceneStartMs[idx]
-                    val endMs = stitchedAudio.sceneEndMs[idx]
-                    val wordTimings = stitchedAudio.sceneWordTimings[idx]
-                    val ts = TimelineScene(
-                        scene = scene,
-                        startMs = startMs,
-                        endMs = endMs,
-                        wordTimings = wordTimings,
-                        backdropBitmap = null
-                    )
-                    timelineScenes.add(ts)
-                    previewScenes.add(ts)
                 }
             }
 
@@ -1598,13 +1656,9 @@ class VideoGenerationService : Service() {
                 cur.copy(generatedScenesPreview = previewScenes)
             }
 
-            // Load optional custom PNG character cutouts with sticker outlines
-            customSprites = CharacterSpriteProcessor.loadCustomSpritesMap(
-                paths = settings.customSpritePaths,
-                stickerOutline = settings.spriteStickerOutline
-            )
+            customSprites = emptyMap()
 
-            // STEP 4 & 5: PUPPET RENDER + EGL14/MEDIACODEC/MEDIAMUXER
+            // STEP 4 & 5: VIDEO RENDER + EGL14/MEDIACODEC/MEDIAMUXER
             val fileName = resumeCheckpoint?.displayName?.takeIf { it.isNotBlank() } ?: run {
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val slug = topic.lowercase(Locale.US)
@@ -1615,50 +1669,31 @@ class VideoGenerationService : Service() {
                 "ToonForge_${slug}_$stamp.mp4"
             }
 
-            val useWebViewMotionEngine = directCustomHtmlDoc != null ||
-                !(productionMode == ProductionMode.CLIP_AUTO_EDITOR && importedClipUris.isNotEmpty())
-            val frameProvider: (suspend (Int, Double, Bitmap) -> Boolean)? = if (useWebViewMotionEngine) {
+            val useWebViewEngine = directCustomHtmlDoc != null
+            val frameProvider: (suspend (Int, Double, Bitmap) -> Boolean)? = if (useWebViewEngine) {
+                val htmlDoc = directCustomHtmlDoc!!
                 publish(
                     PipelineStep.PUPPET_RENDER,
                     0.02f,
                     0.64f,
-                    if (directCustomHtmlDoc != null) {
-                        "Booting ${videoWidth}x${videoHeight} WebView for Custom HTML/SVG Storyboard..."
-                    } else {
-                        "Booting ${videoWidth}x${videoHeight} Offline GSAP Studio Engine..."
-                    }
+                    "Booting ${videoWidth}x${videoHeight} WebView for Custom HTML/SVG Storyboard..."
                 )
-                val htmlDoc = directCustomHtmlDoc ?: StudioRendererBridge.buildStudioHtmlDocument(
-                    scenes = timelineScenes,
-                    title = topic,
-                    niche = niche,
-                    aspectRatio = aspectRatio,
-                    context = applicationContext
-                )
-                val episodeJson = if (directCustomHtmlDoc == null) {
-                    StudioRendererBridge.buildEpisodeJson(
-                        scenes = timelineScenes,
-                        title = topic,
-                        niche = niche,
-                        aspectRatio = aspectRatio
-                    )
-                } else {
-                    ""
-                }
+                val episodeJson = ""
                 val sceneDurationsSec = stitchedAudio.sceneStartMs.indices.map { i ->
                     ((stitchedAudio.sceneEndMs[i] - stitchedAudio.sceneStartMs[i]) / 1000.0)
                         .coerceAtLeast(0.1)
                 }
                 val imageRequests = com.example.tts.ImageAssetRepository.extractSceneImageRequests(
-                    htmlDocument = directCustomHtmlDoc,
-                    scenes = timelineScenes.map { it.scene }
+                    htmlDocument = htmlDoc,
+                    scenes = timelineScenes.map { it.scene },
+                    attachedSceneImages = effectiveAttachedImageUris
                 )
                 val sceneImagesDataUrls = if (imageRequests.isNotEmpty()) {
                     publish(
                         PipelineStep.PUPPET_RENDER,
                         0.03f,
                         0.64f,
-                        "Resolving ${imageRequests.size} documentary image(s)..."
+                        "Resolving ${imageRequests.size} image asset(s)..."
                     )
                     withContext(Dispatchers.IO) {
                         runCatching {
@@ -1672,20 +1707,8 @@ class VideoGenerationService : Service() {
                 } else {
                     emptyMap()
                 }
-                val effectiveAttachedVideoUris = LinkedHashMap<Int, String>().apply {
-                    settings.sceneVideoClips.forEach { clip ->
-                        if (clip.sceneId > 0 && clip.uriString.isNotBlank()) {
-                            put(clip.sceneId, clip.uriString)
-                        }
-                    }
-                    batchItemForRetry?.sceneVideoUris?.forEach { (sid, uriStr) ->
-                        if (sid > 0 && uriStr.isNotBlank()) {
-                            put(sid, uriStr)
-                        }
-                    }
-                }
                 val videoRequests = com.example.tts.VideoClipRepository.extractSceneVideoRequests(
-                    htmlDocument = directCustomHtmlDoc,
+                    htmlDocument = htmlDoc,
                     scenes = timelineScenes.map { it.scene },
                     attachedSceneUris = effectiveAttachedVideoUris
                 )
@@ -1694,7 +1717,7 @@ class VideoGenerationService : Service() {
                         PipelineStep.PUPPET_RENDER,
                         0.04f,
                         0.64f,
-                        "Extracting ${videoRequests.size} documentary video clip(s) (12fps)..."
+                        "Extracting ${videoRequests.size} video clip(s) (12fps)..."
                     )
                     withContext(Dispatchers.IO) {
                         runCatching {

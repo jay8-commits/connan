@@ -39,6 +39,7 @@ import com.example.model.Safe3dFallbackPrompt
 import com.example.model.Safe3dMode
 import com.example.model.Safe3dTier
 import com.example.model.SavedVideoItem
+import com.example.model.SceneMediaType
 import com.example.model.SceneScript
 import com.example.model.SceneVideoAttachment
 import com.example.model.ScriptSourceMode
@@ -54,7 +55,6 @@ import com.example.model.VideoAspectRatio
 import com.example.model.VideoQualityPreset
 import com.example.model.WordTiming
 import com.example.model.WorldFx
-import com.example.render.CharacterSpriteProcessor
 import com.example.render.Doctor3dRunner
 import com.example.render.Html3dStaticCheckReport
 import com.example.render.RenderHealthUtils
@@ -151,10 +151,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _importedClips = MutableStateFlow<List<ImportedClipItem>>(emptyList())
     val importedClips: StateFlow<List<ImportedClipItem>> = _importedClips.asStateFlow()
-
-    private val _previewCustomSprites = MutableStateFlow<Map<ActorRole, Bitmap>>(emptyMap())
-    val previewCustomSprites: StateFlow<Map<ActorRole, Bitmap>> = _previewCustomSprites.asStateFlow()
-    private val allocatedSpriteBitmaps = mutableListOf<Bitmap>()
 
     private val _selectedDurationSec = MutableStateFlow(30)
     val selectedDurationSec: StateFlow<Int> = _selectedDurationSec.asStateFlow()
@@ -291,25 +287,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _directScriptText.value = st.directScriptText
                 }
                 directScriptHydrated = true
-                val loaded = try {
-                    withContext(Dispatchers.IO) {
-                        CharacterSpriteProcessor.loadCustomSpritesMap(
-                            paths = st.customSpritePaths,
-                            stickerOutline = st.spriteStickerOutline
-                        )
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    DiagnosticLogBuffer.record(
-                        step = "SPRITES",
-                        message = "Failed to load custom sprites: ${e.message ?: e.javaClass.simpleName}",
-                        isError = true
-                    )
-                    emptyMap()
-                }
-                allocatedSpriteBitmaps.addAll(loaded.values)
-                _previewCustomSprites.value = loaded
             }
         }
         viewModelScope.launch {
@@ -623,37 +600,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _importedClips.value = emptyList()
     }
 
-    fun importCharacterSprite(role: ActorRole, uri: Uri) {
-        viewModelScope.launch {
-            try {
-                val path = withContext(Dispatchers.IO) {
-                    CharacterSpriteProcessor.importSpriteFromUri(appContext, uri, role)
-                }
-                settingsStore.setCustomSpritePath(role.name, path)
-                showMessage("Imported transparent sprite for ${role.name}")
-            } catch (e: Exception) {
-                showMessage("Failed to import PNG sprite: ${e.message}")
-            }
-        }
-    }
-
-    fun removeCharacterSprite(role: ActorRole) {
-        viewModelScope.launch {
-            val existing = settings.value.customSpritePaths[role.name]
-            settingsStore.setCustomSpritePath(role.name, null)
-            withContext(Dispatchers.IO) {
-                CharacterSpriteProcessor.deleteSpriteFile(existing)
-            }
-            showMessage("Restored default vector puppet for ${role.name}")
-        }
-    }
-
-    fun setSpriteStickerOutline(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setSpriteStickerOutline(enabled)
-        }
-    }
-
     fun importCustomBgm(uri: Uri) {
         viewModelScope.launch {
             try {
@@ -848,7 +794,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             captionStyleOverride = snapshot.captionStyle,
             burnCaptionsOverride = snapshot.burnCaptionsEnabled,
             exportSrtOverride = snapshot.exportSrtFileEnabled,
-            sceneVideoUris = snapshot.sceneVideoClips.associate { it.sceneId to it.uriString },
+            sceneVideoUris = snapshot.sceneVideoClips
+                .filter { it.mediaType == SceneMediaType.VIDEO }
+                .associate { it.sceneId to it.uriString },
+            sceneImageUris = snapshot.sceneVideoClips
+                .filter { it.mediaType == SceneMediaType.IMAGE }
+                .associate { it.sceneId to it.uriString },
             extraVoiceSlots = snapshot.extraVoiceSlots
         )
         val baseSummary = DirectStoryboardParser.estimatePreviewSummary(scriptDraft)
@@ -1270,20 +1221,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateExtraVoiceSlotLabel(slotId: String, label: String) {
         viewModelScope.launch {
-            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
-            settingsStore.updateExtraVoiceSlot(slot.copy(label = label))
+            settingsStore.updateExtraVoiceSlotLabel(slotId, label)
         }
     }
 
     fun updateExtraVoiceSlotVoice(slotId: String, provider: TtsProviderType, voice: String) {
         viewModelScope.launch {
-            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
-            val updated = when (provider) {
-                TtsProviderType.ELEVEN_LABS -> slot.copy(elevenLabsVoiceId = voice)
-                TtsProviderType.EDGE_VOICE -> slot.copy(edgeVoice = voice)
-                TtsProviderType.PHONE_VOICE -> slot.copy(phoneVoice = voice)
-            }
-            settingsStore.updateExtraVoiceSlot(updated)
+            settingsStore.updateExtraVoiceSlotVoice(slotId, provider, voice)
         }
     }
 
@@ -1291,23 +1235,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tokens = rawSpeakersToTokens(rawNames)
         if (tokens.isEmpty()) return
         viewModelScope.launch {
-            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
-            settingsStore.updateExtraVoiceSlot(
-                slot.copy(speakerNames = slot.speakerNames + tokens)
-            )
+            settingsStore.addExtraVoiceSlotSpeakers(slotId, tokens)
         }
     }
 
     fun removeExtraVoiceSlotSpeaker(slotId: String, speakerName: String) {
         viewModelScope.launch {
-            val slot = settingsStore.getSnapshot().extraVoiceSlots.firstOrNull { it.id == slotId } ?: return@launch
-            settingsStore.updateExtraVoiceSlot(
-                slot.copy(
-                    speakerNames = slot.speakerNames.filterNot {
-                        it.equals(speakerName.trim(), ignoreCase = true)
-                    }
-                )
-            )
+            settingsStore.removeExtraVoiceSlotSpeaker(slotId, speakerName)
         }
     }
 
@@ -1730,44 +1664,207 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun detectMediaType(uri: Uri, displayName: String): SceneMediaType {
+        val mime = runCatching { appContext.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        if (mime.startsWith("image/")) return SceneMediaType.IMAGE
+        if (mime.startsWith("video/")) return SceneMediaType.VIDEO
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        return if (ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")) {
+            SceneMediaType.IMAGE
+        } else {
+            SceneMediaType.VIDEO
+        }
+    }
+
+    private fun sceneMediaDir(): File = File(appContext.filesDir, "scene_media").apply { mkdirs() }
+
+    private fun copyUriToSceneMediaFile(
+        sceneId: Int,
+        uri: Uri,
+        displayName: String,
+        mediaType: SceneMediaType
+    ): File? = runCatching {
+        val rawExt = displayName.substringAfterLast('.', "").lowercase().replace(Regex("[^a-z0-9]"), "")
+        val ext = rawExt.ifBlank { if (mediaType == SceneMediaType.IMAGE) "jpg" else "mp4" }
+        val outFile = File(sceneMediaDir(), "scene_${sceneId}_${System.currentTimeMillis()}.$ext")
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(outFile).use { out ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                val maxBytes = 64L * 1024L * 1024L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) error("Media file exceeds 64 MB limit")
+                    out.write(buf, 0, read)
+                }
+            }
+        } ?: return null
+        outFile
+    }.getOrNull()
+
+    private fun persistPickedMediaUri(
+        sceneId: Int,
+        uri: Uri,
+        displayName: String,
+        mediaType: SceneMediaType
+    ): String {
+        val persisted = runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            true
+        }.getOrDefault(false)
+        if (persisted && mediaType == SceneMediaType.VIDEO) {
+            return uri.toString()
+        }
+        val copied = copyUriToSceneMediaFile(sceneId, uri, displayName, mediaType)
+        return if (copied != null) Uri.fromFile(copied).toString() else uri.toString()
+    }
+
+    private fun cleanupManagedMediaFile(uriString: String) {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            val root = runCatching { sceneMediaDir().canonicalPath }.getOrNull()
+            val target = runCatching { f.canonicalPath }.getOrNull()
+            if (root != null && target != null && target.startsWith(root)) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
     fun attachSceneVideoClip(sceneId: Int, uri: Uri) {
+        attachSceneMediaClip(sceneId, uri)
+    }
+
+    fun attachSceneMediaClip(sceneId: Int, uri: Uri) {
         if (sceneId <= 0) return
         viewModelScope.launch {
             _extractingSceneVideoId.value = sceneId
             try {
-                val uriStr = uri.toString()
-                val displayName = withContext(Dispatchers.IO) {
-                    runCatching {
-                        appContext.contentResolver.takePersistableUriPermission(
-                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
+                val previous = settings.value.sceneVideoClips.firstOrNull { it.sceneId == sceneId }
+                val attachment = withContext(Dispatchers.IO) {
+                    val rawName = queryDisplayName(uri, fallback = "scene_$sceneId")
+                    val mediaType = detectMediaType(uri, rawName)
+                    val displayName = if (rawName.contains('.')) {
+                        rawName
+                    } else if (mediaType == SceneMediaType.IMAGE) {
+                        "$rawName.jpg"
+                    } else {
+                        "$rawName.mp4"
                     }
-                    queryDisplayName(uri, fallback = "scene_${sceneId}.mp4")
-                }
-                settingsStore.upsertSceneVideoClip(
+                    val storedUri = persistPickedMediaUri(sceneId, uri, displayName, mediaType)
                     SceneVideoAttachment(
                         sceneId = sceneId,
-                        uriString = uriStr,
-                        displayName = displayName
+                        uriString = storedUri,
+                        displayName = displayName,
+                        mediaType = mediaType
                     )
-                )
-                val resolved = withContext(Dispatchers.IO) {
-                    videoClipRepo.resolveVideoClip(
-                        request = SceneVideoRequest(
-                            sceneId = sceneId,
-                            localUriString = uriStr
-                        ),
-                        pexelsApiKey = settings.value.effectivePexelsApiKey
-                    )
+                }
+                if (previous != null && previous.uriString != attachment.uriString) {
+                    withContext(Dispatchers.IO) { cleanupManagedMediaFile(previous.uriString) }
+                }
+                settingsStore.upsertSceneVideoClip(attachment)
+
+                if (attachment.mediaType == SceneMediaType.IMAGE) {
+                    val imgRes = withContext(Dispatchers.IO) {
+                        imageRepo.resolveLocalImage(attachment.uriString)
+                    }
+                    _imageCacheStats.value = withContext(Dispatchers.IO) {
+                        runCatching { imageRepo.getCacheStats() }.getOrElse { ImageCacheStats(0, 0L) }
+                    }
+                    if (imgRes.file != null) {
+                        showMessage("Attached photo '${attachment.displayName}' to Scene $sceneId")
+                    } else {
+                        showMessage("Attached photo '${attachment.displayName}' to Scene $sceneId (${imgRes.errorMessage ?: "ready"})")
+                    }
+                } else {
+                    val resolved = withContext(Dispatchers.IO) {
+                        videoClipRepo.resolveVideoClip(
+                            request = SceneVideoRequest(
+                                sceneId = sceneId,
+                                localUriString = attachment.uriString
+                            ),
+                            pexelsApiKey = settings.value.effectivePexelsApiKey
+                        )
+                    }
+                    _videoCacheStats.value = withContext(Dispatchers.IO) {
+                        runCatching { videoClipRepo.getCacheStats() }.getOrElse { VideoCacheStats(0, 0, 0L) }
+                    }
+                    if (resolved.frameUrls.isNotEmpty()) {
+                        showMessage("Attached video '${attachment.displayName}' to Scene $sceneId (${resolved.frameUrls.size} frames @ 12fps)")
+                    } else {
+                        showMessage("Attached video '${attachment.displayName}' to Scene $sceneId")
+                    }
+                }
+            } finally {
+                _extractingSceneVideoId.value = null
+            }
+        }
+    }
+
+    fun attachMultipleSceneMedia(uris: List<Uri>, startSceneId: Int = 1) {
+        if (uris.isEmpty()) return
+        val baseId = startSceneId.coerceIn(1, 99)
+        viewModelScope.launch {
+            _extractingSceneVideoId.value = baseId
+            try {
+                val existingById = settings.value.sceneVideoClips.associateBy { it.sceneId }
+                val attachments = withContext(Dispatchers.IO) {
+                    uris.take(20).mapIndexedNotNull { idx, uri ->
+                        val sid = (baseId + idx).coerceIn(1, 99)
+                        val rawName = queryDisplayName(uri, fallback = "scene_$sid")
+                        val mediaType = detectMediaType(uri, rawName)
+                        val displayName = if (rawName.contains('.')) {
+                            rawName
+                        } else if (mediaType == SceneMediaType.IMAGE) {
+                            "$rawName.jpg"
+                        } else {
+                            "$rawName.mp4"
+                        }
+                        val storedUri = persistPickedMediaUri(sid, uri, displayName, mediaType)
+                        existingById[sid]?.let { prev ->
+                            if (prev.uriString != storedUri) cleanupManagedMediaFile(prev.uriString)
+                        }
+                        SceneVideoAttachment(
+                            sceneId = sid,
+                            uriString = storedUri,
+                            displayName = displayName,
+                            mediaType = mediaType
+                        )
+                    }
+                }
+                if (attachments.isEmpty()) return@launch
+                settingsStore.upsertSceneVideoClips(attachments)
+
+                withContext(Dispatchers.IO) {
+                    attachments.forEach { item ->
+                        if (item.mediaType == SceneMediaType.IMAGE) {
+                            runCatching { imageRepo.resolveLocalImage(item.uriString) }
+                        } else {
+                            runCatching {
+                                videoClipRepo.resolveVideoClip(
+                                    request = SceneVideoRequest(
+                                        sceneId = item.sceneId,
+                                        localUriString = item.uriString
+                                    ),
+                                    pexelsApiKey = settings.value.effectivePexelsApiKey
+                                )
+                            }
+                        }
+                    }
+                }
+                _imageCacheStats.value = withContext(Dispatchers.IO) {
+                    runCatching { imageRepo.getCacheStats() }.getOrElse { ImageCacheStats(0, 0L) }
                 }
                 _videoCacheStats.value = withContext(Dispatchers.IO) {
                     runCatching { videoClipRepo.getCacheStats() }.getOrElse { VideoCacheStats(0, 0, 0L) }
                 }
-                if (resolved.frameUrls.isNotEmpty()) {
-                    showMessage("Attached '$displayName' to Scene $sceneId (${resolved.frameUrls.size} frames @ 12fps)")
-                } else {
-                    showMessage("Attached '$displayName' to Scene $sceneId (extraction failed: ${resolved.errorMessage ?: "unknown"})")
-                }
+                val videoCount = attachments.count { it.mediaType == SceneMediaType.VIDEO }
+                val photoCount = attachments.count { it.mediaType == SceneMediaType.IMAGE }
+                showMessage("Attached $videoCount video(s) & $photoCount photo(s) from Scene $baseId")
             } finally {
                 _extractingSceneVideoId.value = null
             }
@@ -1776,15 +1873,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeSceneVideoClip(sceneId: Int) {
         viewModelScope.launch {
+            val removed = settings.value.sceneVideoClips.firstOrNull { it.sceneId == sceneId }
             settingsStore.removeSceneVideoClip(sceneId)
-            showMessage("Removed video clip from Scene $sceneId")
+            if (removed != null) {
+                withContext(Dispatchers.IO) { cleanupManagedMediaFile(removed.uriString) }
+            }
+            showMessage("Removed media from Scene $sceneId")
         }
     }
 
     fun clearSceneVideoClips() {
         viewModelScope.launch {
+            val current = settings.value.sceneVideoClips
             settingsStore.clearSceneVideoClips()
-            showMessage("Cleared attached scene video clips")
+            withContext(Dispatchers.IO) {
+                current.forEach { cleanupManagedMediaFile(it.uriString) }
+            }
+            showMessage("Cleared all attached scene videos & photos")
         }
     }
 
@@ -1868,10 +1973,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }
         previewBackdropCache.clear()
-        allocatedSpriteBitmaps.forEach { bmp ->
-            runCatching { if (!bmp.isRecycled) bmp.recycle() }
-        }
-        allocatedSpriteBitmaps.clear()
         super.onCleared()
     }
 }

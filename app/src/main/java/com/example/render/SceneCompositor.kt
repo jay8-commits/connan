@@ -5,18 +5,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
-import com.example.art.ProceduralBackdropGenerator
-import com.example.model.ActorRole
 import com.example.model.AnimationStyle
 import com.example.model.CaptionStylePreset
-import com.example.model.CharacterPose
-import com.example.model.DynamicDiagramType
-import com.example.model.MetaphorVisual
 import com.example.model.ProductionMode
 import com.example.model.TimelineScene
-import kotlin.math.sin
 
 object SceneCompositor {
 
@@ -27,22 +22,23 @@ object SceneCompositor {
         scenes: List<TimelineScene>
     ): Boolean = burnCaptionsEnabled && scenes.isNotEmpty()
 
+    @Suppress("UNUSED_PARAMETER")
     fun drawFrame(
         canvas: Canvas,
         width: Float,
         height: Float,
         scenes: List<TimelineScene>,
-        style: AnimationStyle,
+        style: AnimationStyle = AnimationStyle.ATMOSPHERIC_2D_STORY,
         currentMs: Double,
         fallbackBackdropCache: MutableMap<Int, Bitmap>? = null,
         productionMode: ProductionMode = ProductionMode.FULL_AI_STORY,
-        customSprites: Map<ActorRole, Bitmap> = emptyMap(),
+        customSprites: Map<com.example.model.ActorRole, Bitmap> = emptyMap(),
         externalClipFrameProvider: ((sceneIndex: Int, localTimeMs: Double) -> Bitmap?)? = null,
         captionStyle: CaptionStylePreset = CaptionStylePreset.CLASSIC_DARK,
         burnCaptionsEnabled: Boolean = true
     ) {
         if (scenes.isEmpty()) {
-            canvas.drawColor(Color.parseColor("#0D0F17"))
+            canvas.drawColor(Color.parseColor("#07080B"))
             return
         }
 
@@ -51,281 +47,57 @@ object SceneCompositor {
         val active = scenes[activeIndex]
 
         val sceneElapsedMs = (currentMs - active.startMs).coerceAtLeast(0.0)
-        val sceneElapsedSec = (sceneElapsedMs / 1000.0).toFloat()
-        val sceneDurationSec = (active.durationMs / 1000.0).toFloat().coerceAtLeast(1f)
         val sceneProgress = (sceneElapsedMs / active.durationMs).toFloat().coerceIn(0f, 1f)
-        val globalTimeSec = (currentMs / 1000.0).toFloat()
 
-        val hasActiveHud = ProceduralPuppetEngine.hasActiveHudOverlay(active.scene, style, productionMode)
-        val shotFraming = ProceduralPuppetEngine.resolveShotFraming(active.scene)
-        val resolvedPose = ProceduralPuppetEngine.resolveCharacterPose(active.scene)
-        val resolvedProp = ProceduralPuppetEngine.resolveHandProp(active.scene, resolvedPose)
-        val resolvedMetaphor = MetaphorVisualRenderer.resolveMetaphorVisual(active.scene, style)
-        val resolvedDiagram = DynamicDiagramRenderer.resolveDiagramType(active.scene, style)
-        val resolvedExpression = ProceduralPuppetEngine.resolveExpression(active.scene, style)
-        val isCutaway = style == AnimationStyle.CROSS_SECTION || productionMode == ProductionMode.CROSS_SECTION_EXPLAINER
-        val isPixelCutaway = style == AnimationStyle.PIXEL_CUTAWAY_EXPLAINER
-        val isClipAutoEditor = productionMode == ProductionMode.CLIP_AUTO_EDITOR
-        val hasDynamicDiagram = DynamicDiagramRenderer.isDiagramAlongsideCharacter(resolvedDiagram)
-        val hasDiagram = !isCutaway && !isPixelCutaway && !isClipAutoEditor &&
-            (hasDynamicDiagram || MetaphorVisualRenderer.isDiagramAlongsideCharacter(resolvedMetaphor))
+        // Base Obsidian canvas
+        canvas.drawColor(0xFF07080B.toInt())
 
-        // 1. Cinematic 2D Shot Cuts & Camera Tracking via CameraController
-        val cam = CameraController.computeCameraTransform(
-            width = width,
-            height = height,
-            scene = active.scene,
-            style = style,
-            sceneIndex = activeIndex,
-            sceneElapsedSec = sceneElapsedSec,
-            sceneDurationSec = sceneDurationSec,
-            globalTimeSec = globalTimeSec,
-            hasActiveHud = hasActiveHud,
-            isCutaway = isCutaway || isPixelCutaway
-        )
+        val mediaBitmap = externalClipFrameProvider?.invoke(activeIndex, sceneElapsedMs)
+            ?: active.backdropBitmap
 
-        canvas.drawColor(if (style == AnimationStyle.STICKMAN_WHITEBOARD) 0xFFFAF6EE.toInt() else Color.BLACK)
-
-        canvas.save()
-        canvas.translate(cam.translateX, cam.translateY)
-        canvas.scale(cam.scale, cam.scale, cam.pivotX, cam.pivotY)
-
-        // 2. Clip / Cutaway / Backdrop Layer
-        val externalClipBitmap = if (isClipAutoEditor) {
-            externalClipFrameProvider?.invoke(activeIndex, sceneElapsedMs)
-        } else null
-
-        if (isPixelCutaway) {
-            PixelCutawayRenderer.drawPixelCutaway(
-                canvas = canvas,
-                outputW = width,
-                outputH = height,
-                scene = active.scene,
-                sceneElapsedSec = sceneElapsedSec,
-                sceneDurationSec = sceneDurationSec,
-                globalTimeSec = globalTimeSec,
-                backdropBitmap = active.backdropBitmap
-            )
-        } else if (isCutaway) {
-            CrossSectionDiagramRenderer.drawCutaway(
-                canvas = canvas,
-                w = width,
-                h = height,
-                scene = active.scene,
-                sceneElapsedSec = sceneElapsedSec,
-                sceneDurationSec = sceneDurationSec,
-                globalTimeSec = globalTimeSec,
-                hasActiveHud = hasActiveHud,
-                backdropBitmap = active.backdropBitmap
-            )
-        } else if (externalClipBitmap != null && !externalClipBitmap.isRecycled) {
-            val src = Rect(0, 0, externalClipBitmap.width, externalClipBitmap.height)
+        if (mediaBitmap != null && !mediaBitmap.isRecycled) {
+            val zoomScale = 1.0f + 0.045f * sceneProgress
+            canvas.save()
+            canvas.scale(zoomScale, zoomScale, width * 0.5f, height * 0.5f)
+            val src = Rect(0, 0, mediaBitmap.width, mediaBitmap.height)
             val dst = Rect(0, 0, width.toInt(), height.toInt())
-            canvas.drawBitmap(externalClipBitmap, src, dst, bitmapPaint)
+            canvas.drawBitmap(mediaBitmap, src, dst, bitmapPaint)
+            canvas.restore()
 
-            // Top & bottom contrast scrims for crisp readability on raw user footage
+            // Subtle contrast scrims for burned-in caption legibility over user videos/photos
             val topScrim = Paint().apply {
                 shader = LinearGradient(
-                    0f, 0f, 0f, height * 0.28f,
-                    intArrayOf(0xAA000000.toInt(), 0x00000000),
-                    null, Shader.TileMode.CLAMP
+                    0f, 0f, 0f, height * 0.22f,
+                    intArrayOf(0x8807080B.toInt(), 0x0007080B),
+                    null,
+                    Shader.TileMode.CLAMP
                 )
             }
-            val botScrim = Paint().apply {
+            val bottomScrim = Paint().apply {
                 shader = LinearGradient(
-                    0f, height * 0.56f, 0f, height,
-                    intArrayOf(0x00000000, 0xCC060912.toInt()),
-                    null, Shader.TileMode.CLAMP
+                    0f, height * 0.62f, 0f, height,
+                    intArrayOf(0x0007080B, 0xCC07080B.toInt()),
+                    null,
+                    Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, width, height * 0.28f, topScrim)
-            canvas.drawRect(0f, height * 0.56f, width, height, botScrim)
-        } else if (resolvedDiagram == DynamicDiagramType.SUNBURST_HERO_CALLOUT) {
-            DynamicDiagramRenderer.drawSunburstHeroCallout(
-                canvas = canvas,
-                w = width,
-                h = height,
-                scene = active.scene,
-                sceneElapsedSec = sceneElapsedSec,
-                globalTimeSec = globalTimeSec
-            )
-        } else if (resolvedMetaphor == MetaphorVisual.SUNBURST_SPOTLIGHT) {
-            MetaphorVisualRenderer.drawSunburstBackground(
-                canvas = canvas,
-                w = width,
-                h = height,
-                scene = active.scene,
-                globalTimeSec = globalTimeSec
-            )
+            canvas.drawRect(0f, 0f, width, height * 0.22f, topScrim)
+            canvas.drawRect(0f, height * 0.62f, width, height, bottomScrim)
         } else {
-            val backdrop = active.backdropBitmap ?: fallbackBackdropCache?.getOrPut(active.scene.sceneId) {
-                ProceduralBackdropGenerator.generate(
-                    prompt = active.scene.backgroundPrompt,
-                    style = style,
-                    width = width.toInt().coerceAtLeast(360),
-                    height = height.toInt().coerceAtLeast(640),
-                    seed = active.scene.sceneId * 997 + style.ordinal,
-                    environmentTheme = active.scene.environmentTheme
+            // Subtle Obsidian & Champagne Gold ambient backdrop when a scene has no uploaded media
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    width * 0.5f,
+                    height * 0.42f,
+                    width.coerceAtLeast(height) * 0.65f,
+                    intArrayOf(0x28E6B14A, 0x1011141C, 0xFF07080B.toInt()),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
                 )
             }
-            if (backdrop != null && !backdrop.isRecycled) {
-                val src = Rect(0, 0, backdrop.width, backdrop.height)
-                val dst = Rect(0, 0, width.toInt(), height.toInt())
-                canvas.drawBitmap(backdrop, src, dst, bitmapPaint)
-            }
+            canvas.drawRect(0f, 0f, width, height, glowPaint)
         }
 
-        // 3. Determine active speech & phoneme lip-sync from sample-accurate WordTimings
-        val activeWord = active.wordTimings.firstOrNull { currentMs >= it.startMs && currentMs <= it.endMs }
-        val isSpeaking = activeWord != null
-        val localWordFrac = if (activeWord != null) {
-            val span = (activeWord.endMs - activeWord.startMs).coerceAtLeast(40.0)
-            ((currentMs - activeWord.startMs) / span).toFloat().coerceIn(0f, 1f)
-        } else 0f
-        val speechPulse = if (activeWord != null) {
-            kotlin.math.abs(sin(localWordFrac * Math.PI.toFloat() * 2f))
-        } else 0f
-        val mouthShape = ProceduralPuppetEngine.resolveMouthShape(
-            isSpeaking = isSpeaking,
-            activeWord = activeWord?.word,
-            localWordProgress = localWordFrac,
-            speechPulse = speechPulse
-        )
-
-        // 4. World Physics / Prop FX Layer (inside camera space behind foreground HUD)
-        if (!isPixelCutaway) {
-            WorldFxAndCaptionRenderer.drawWorldFx(
-                canvas = canvas,
-                w = width,
-                h = height,
-                fx = active.scene.worldFx,
-                style = style,
-                sceneElapsedSec = sceneElapsedSec,
-                globalTimeSec = globalTimeSec
-            )
-        }
-
-        canvas.restore()
-
-        // 4b. Animated 2D Visual Explainer / Metaphor Diagram alongside character
-        if (hasDiagram) {
-            if (hasDynamicDiagram) {
-                DynamicDiagramRenderer.drawDiagram(
-                    canvas = canvas,
-                    w = width,
-                    h = height,
-                    diagramType = resolvedDiagram,
-                    scene = active.scene,
-                    sceneElapsedSec = sceneElapsedSec,
-                    sceneDurationSec = sceneDurationSec,
-                    globalTimeSec = globalTimeSec
-                )
-            } else {
-                MetaphorVisualRenderer.drawDiagram(
-                    canvas = canvas,
-                    w = width,
-                    h = height,
-                    metaphor = resolvedMetaphor,
-                    scene = active.scene,
-                    sceneElapsedSec = sceneElapsedSec,
-                    sceneDurationSec = sceneDurationSec,
-                    globalTimeSec = globalTimeSec
-                )
-            }
-        }
-
-        // 5. Articulated Multi-Pose Puppet Layer (re-applies camera transform inside screen-space HUD safe clip)
-        if (!isClipAutoEditor && !isPixelCutaway) {
-            canvas.save()
-            if (hasActiveHud) {
-                canvas.clipRect(0f, 0f, width, height * (1112f / 1920f))
-            }
-            canvas.translate(cam.translateX, cam.translateY)
-            canvas.scale(cam.scale, cam.scale, cam.pivotX, cam.pivotY)
-            val customSprite = customSprites[active.scene.actorRole]
-            val effectivePose = if (hasDiagram && resolvedPose == CharacterPose.TWO_CHARACTER_CONVERSATION) {
-                CharacterPose.POINT_AND_GESTURE
-            } else {
-                resolvedPose
-            }
-            ProceduralPuppetEngine.drawCharacter(
-                canvas = canvas,
-                stageW = width,
-                stageH = height,
-                role = active.scene.actorRole,
-                action = active.scene.actorAction,
-                style = style,
-                sceneElapsedSec = sceneElapsedSec,
-                globalTimeSec = globalTimeSec,
-                isSpeaking = isSpeaking,
-                speechPulse = speechPulse,
-                hasActiveHud = hasActiveHud,
-                shotFraming = shotFraming,
-                customSprite = customSprite,
-                scaleMultiplier = when {
-                    isCutaway -> 0.64f
-                    hasDiagram -> 0.82f
-                    else -> 1f
-                },
-                extraOffsetX = when {
-                    isCutaway -> -260f
-                    hasDiagram -> -250f
-                    else -> 0f
-                },
-                characterPose = effectivePose,
-                handProp = resolvedProp,
-                secondaryRole = active.scene.secondaryActorRole,
-                sceneDurationSec = sceneDurationSec,
-                sceneId = active.scene.sceneId,
-                customSprites = customSprites,
-                expression = resolvedExpression,
-                headgear = active.scene.headgear,
-                characterGender = ProceduralPuppetEngine.resolveCharacterGender(active.scene),
-                characterAge = ProceduralPuppetEngine.resolveCharacterAge(active.scene),
-                characterOutfit = ProceduralPuppetEngine.resolveCharacterOutfit(active.scene),
-                outfitColorHex = active.scene.outfitColorHex,
-                hairColorHex = active.scene.hairColorHex,
-                mouthShape = mouthShape
-            )
-            canvas.restore()
-        }
-
-        // 6. Directional Motion Blur Streak for WHIP_CUT transitions
-        if (cam.whipBlurStrength > 0.04f && !isPixelCutaway) {
-            CameraController.drawWhipMotionBlurStreaks(
-                canvas = canvas,
-                width = width,
-                height = height,
-                blurStrength = cam.whipBlurStrength,
-                direction = cam.whipDirection
-            )
-        }
-
-        // 7. Screen-Space Style Overlay
-        WorldFxAndCaptionRenderer.drawStyleOverlay(
-            canvas = canvas,
-            w = width,
-            h = height,
-            style = style,
-            globalTimeSec = globalTimeSec
-        )
-
-        // 7. Kinetic Motion-Graphics HUD Overlay (Lower-Third y=1120..1420px)
-        if (!isPixelCutaway) {
-            MotionGraphicsOverlayRenderer.drawOverlays(
-                canvas = canvas,
-                w = width,
-                h = height,
-                scene = active.scene,
-                style = style,
-                sceneElapsedSec = sceneElapsedSec,
-                sceneDurationSec = sceneDurationSec,
-                globalTimeSec = globalTimeSec,
-                productionMode = productionMode
-            )
-        }
-
-        // 8. Word-by-Word Kinetic Karaoke Captions (y=1520px) — skipped when burned-in captions are off
         if (burnCaptionsEnabled) {
             WorldFxAndCaptionRenderer.drawKaraokeCaptions(
                 canvas = canvas,

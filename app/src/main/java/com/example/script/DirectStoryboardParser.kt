@@ -83,64 +83,6 @@ object DirectStoryboardParser {
     private val CLAUSE_SPLIT_REGEX = Regex("(?<=[,;:])\\s+")
     private val TAGALOG_CLAUSE_CONJUNCTION = Regex("^(?:pero|kaya|dahil|kapag|habang|kasi|tapos|ngunit|subalit|para|upang)$", RegexOption.IGNORE_CASE)
 
-    val COPY_JSON_TEMPLATE = """
-{
-  "scenes": [
-    {
-      "scene_id": 1,
-      "tagalog_narration": "Alam mo ba kung bakit parang laging kulang ang sahod mo kahit todo kayod ka araw-araw?",
-      "visual_description": "Stylized colorful Manila street at golden sunrise with bright market stalls, warm sunlight glow, no text, no people, empty stage, centered composition",
-      "camera_motion": "ZOOM_IN",
-      "character_pose": "SHOCK_AIRBORNE_RECOIL",
-      "shot_framing": "MEDIUM_WAIST_UP",
-      "actor_role": "POOR_MAN",
-      "actor_action": "SURPRISED_JUMP",
-      "world_fx": "FIRE_SPARKS",
-      "character_outfit": "HOODIE",
-      "outfit_color_hex": "#3B82F6",
-      "hand_prop": "PHONE_SCREEN",
-      "status_pill": "PROBLEM",
-      "callout_banner": "UBOS AGAD?",
-      "environment_theme": "SUNNY_MARKET_STREET"
-    },
-    {
-      "scene_id": 2,
-      "tagalog_narration": "Hindi dahil maliit ang kita kundi dahil nauuna lagi ang gastos bago ka magtabi ng ipon.",
-      "visual_description": "Clean bright modern home desk with warm golden lamp lighting, organized notebook and glass jar backdrop, no text, no people, empty stage, centered composition",
-      "camera_motion": "PAN_RIGHT",
-      "character_pose": "THREE_QUARTER_EXPLAIN",
-      "shot_framing": "RULE_OF_THIRDS_LEFT",
-      "actor_role": "HERO",
-      "actor_action": "TALK_BOUNCE",
-      "world_fx": "CHALKBOARD_DRAW",
-      "character_outfit": "HOODIE",
-      "outfit_color_hex": "#3B82F6",
-      "hand_prop": "BOOK_NOTEBOOK",
-      "status_pill": "FIX",
-      "callout_banner": "PAY YOURSELF FIRST",
-      "environment_theme": "MODERN_OFFICE_DESK"
-    },
-    {
-      "scene_id": 3,
-      "tagalog_narration": "Subukan mong itabi agad ang bente porsyento pagdating ng sweldo para gumaan ang buhay mo buwan-buwan.",
-      "visual_description": "Vibrant glowing golden vault backdrop with warm emerald highlights and floating bokeh light depth, no text, no people, empty stage, centered composition",
-      "camera_motion": "ZOOM_OUT",
-      "character_pose": "POINT_AND_GESTURE",
-      "shot_framing": "RULE_OF_THIRDS_RIGHT",
-      "actor_role": "HERO",
-      "actor_action": "POINT_STICK",
-      "world_fx": "COIN_RAIN",
-      "character_outfit": "CASUAL_TSHIRT",
-      "outfit_color_hex": "#F59E0B",
-      "hand_prop": "MONEY_BAG",
-      "status_pill": "GOAL",
-      "callout_banner": "20% IPON RULE",
-      "environment_theme": "BANK_VAULT_FINANCE"
-    }
-  ]
-}
-    """.trimIndent()
-
     fun stripCodeFenceIfNeeded(rawInput: String): String {
         var s = rawInput.trim()
         if (s.startsWith("```")) {

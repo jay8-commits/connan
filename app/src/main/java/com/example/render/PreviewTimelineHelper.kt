@@ -161,23 +161,12 @@ object PreviewTimelineHelper {
         }
 
         val topicTitle = DirectStoryboardParser.deriveTopicTitle(trimmed)
-        val htmlDoc = parsed.customHtmlDocument ?: StudioRendererBridge.buildStudioHtmlDocument(
+        val htmlDoc = parsed.customHtmlDocument ?: UserMediaPreviewBuilder.buildHtmlDocument(
             scenes = timelineScenes,
             title = topicTitle,
-            niche = niche,
-            aspectRatio = aspectRatio,
-            context = context
+            aspectRatio = aspectRatio
         )
-        val episodeJson = if (parsed.customHtmlDocument == null) {
-            StudioRendererBridge.buildEpisodeJson(
-                scenes = timelineScenes,
-                title = topicTitle,
-                niche = niche,
-                aspectRatio = aspectRatio
-            )
-        } else {
-            ""
-        }
+        val episodeJson = ""
 
         return PreviewTimelinePlan(
             scenes = spans,
