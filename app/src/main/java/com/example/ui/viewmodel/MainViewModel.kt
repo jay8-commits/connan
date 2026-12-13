@@ -13,6 +13,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.GlbAssetRepository
 import com.example.data.GlbModelAsset
+import com.example.data.MediaVaultEntry
+import com.example.data.MediaVaultRepository
 import com.example.data.SettingsDataStore
 import com.example.data.VideoGalleryRepository
 import com.example.script.DirectStoryboardParser
@@ -120,6 +122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sfxRepo by lazy { SfxAssetRepository(appContext) }
     private val imageRepo by lazy { ImageAssetRepository(appContext) }
     private val videoClipRepo by lazy { VideoClipRepository(appContext) }
+    private val mediaVaultRepo by lazy { MediaVaultRepository(appContext) }
     private val elevenLabsClient by lazy { ElevenLabsClient(appContext) }
 
     val settings: StateFlow<StudioSettings> = settingsStore.settingsFlow
@@ -218,6 +221,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _extractingSceneVideoId = MutableStateFlow<Int?>(null)
     val extractingSceneVideoId: StateFlow<Int?> = _extractingSceneVideoId.asStateFlow()
 
+    private val _mediaVaultEntries = MutableStateFlow<List<MediaVaultEntry>>(emptyList())
+    val mediaVaultEntries: StateFlow<List<MediaVaultEntry>> = _mediaVaultEntries.asStateFlow()
+
+    private val _isImportingVaultMedia = MutableStateFlow(false)
+    val isImportingVaultMedia: StateFlow<Boolean> = _isImportingVaultMedia.asStateFlow()
+
     private var voiceTestJob: Job? = null
     @Volatile
     private var activeTestTrack: AudioTrack? = null
@@ -264,6 +273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshSfxCacheStats()
         refreshImageCacheStats()
         refreshVideoCacheStats()
+        refreshMediaVault()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 RenderHealthUtils.cleanupStaleWorkDirs(appContext.cacheDir)
@@ -1870,6 +1880,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _extractingSceneVideoId.value = null
             }
+        }
+    }
+
+    fun refreshMediaVault() {
+        viewModelScope.launch {
+            _mediaVaultEntries.value = withContext(Dispatchers.IO) {
+                runCatching { mediaVaultRepo.listEntries() }.getOrElse { emptyList() }
+            }
+        }
+    }
+
+    fun importBulkMediaToVault(uris: List<Uri>) {
+        if (uris.isEmpty() || _isImportingVaultMedia.value) return
+        viewModelScope.launch {
+            _isImportingVaultMedia.value = true
+            try {
+                var addedCount = 0
+                var replacedCount = 0
+                val failedNames = mutableListOf<String>()
+                withContext(Dispatchers.IO) {
+                    uris.forEach { uri ->
+                        runCatching {
+                            val imported = mediaVaultRepo.importFromUri(uri)
+                            if (imported.replacedExisting) {
+                                replacedCount++
+                            } else {
+                                addedCount++
+                            }
+                            // Invalidate any stale transcoded photo/video frame caches keyed by localUriString
+                            if (imported.mediaType == SceneMediaType.IMAGE) {
+                                imageRepo.invalidateLocalUriCache(imported.entry.localUriString)
+                            } else {
+                                videoClipRepo.invalidateLocalUriCache(imported.entry.localUriString)
+                            }
+                        }.onFailure { err ->
+                            val fallbackName = queryDisplayName(uri, fallback = "media")
+                            failedNames.add(fallbackName)
+                            DiagnosticLogBuffer.record(
+                                step = "VAULT",
+                                message = "Vault import failed for '$fallbackName': ${err.message ?: err.javaClass.simpleName}",
+                                isError = true
+                            )
+                        }
+                    }
+                }
+                _mediaVaultEntries.value = withContext(Dispatchers.IO) {
+                    runCatching { mediaVaultRepo.listEntries() }.getOrElse { emptyList() }
+                }
+                val summary = buildString {
+                    append("Media Vault: added $addedCount")
+                    if (replacedCount > 0) append(", replaced $replacedCount")
+                    if (failedNames.isNotEmpty()) append(", failed ${failedNames.size}")
+                    append(" (exact filenames kept)")
+                }
+                showMessage(summary)
+            } finally {
+                _isImportingVaultMedia.value = false
+            }
+        }
+    }
+
+    fun deleteVaultMediaFile(fileName: String) {
+        if (fileName.isBlank()) return
+        viewModelScope.launch {
+            val removedEntry = withContext(Dispatchers.IO) {
+                val entry = mediaVaultRepo.findEntryByName(fileName)
+                val deleted = mediaVaultRepo.deleteEntry(fileName)
+                if (deleted && entry != null) {
+                    if (entry.mediaType == SceneMediaType.IMAGE) {
+                        imageRepo.invalidateLocalUriCache(entry.localUriString)
+                    } else {
+                        videoClipRepo.invalidateLocalUriCache(entry.localUriString)
+                    }
+                    entry
+                } else {
+                    null
+                }
+            }
+            _mediaVaultEntries.value = withContext(Dispatchers.IO) {
+                runCatching { mediaVaultRepo.listEntries() }.getOrElse { emptyList() }
+            }
+            if (removedEntry != null) {
+                showMessage("Deleted '${removedEntry.fileName}' from Media Vault")
+            }
+        }
+    }
+
+    fun clearMediaVault() {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                val current = mediaVaultRepo.listEntries()
+                val cleared = mediaVaultRepo.clearAll()
+                current.forEach { entry ->
+                    if (entry.mediaType == SceneMediaType.IMAGE) {
+                        imageRepo.invalidateLocalUriCache(entry.localUriString)
+                    } else {
+                        videoClipRepo.invalidateLocalUriCache(entry.localUriString)
+                    }
+                }
+                cleared
+            }
+            _mediaVaultEntries.value = emptyList()
+            showMessage(
+                if (removed > 0) "Cleared $removed file(s) from Media Vault"
+                else "Media Vault is already empty"
+            )
         }
     }
 

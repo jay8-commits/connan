@@ -27,7 +27,8 @@ class ExternalClipFrameSource(
     private val targetWidth: Int = 1080,
     private val targetHeight: Int = 1920,
     private val sceneClipUris: Map<Int, Uri> = emptyMap(),
-    private val sceneIdsInOrder: List<Int> = emptyList()
+    private val sceneIdsInOrder: List<Int> = emptyList(),
+    private val cycleUnassignedScenes: Boolean = true
 ) : Closeable {
 
     companion object {
@@ -38,7 +39,8 @@ class ExternalClipFrameSource(
             sceneIndex: Int,
             sceneIdsInOrder: List<Int>,
             sceneItems: Map<Int, T>,
-            fallbackItems: List<T>
+            fallbackItems: List<T>,
+            cycleUnassignedScenes: Boolean = true
         ): T? {
             val safeIdx = sceneIndex.coerceAtLeast(0)
             val sceneId = sceneIdsInOrder.getOrNull(safeIdx)?.takeIf { it > 0 } ?: (safeIdx + 1)
@@ -46,7 +48,7 @@ class ExternalClipFrameSource(
             if (fallbackItems.isNotEmpty()) {
                 return fallbackItems[safeIdx % fallbackItems.size]
             }
-            if (sceneItems.isNotEmpty()) {
+            if (cycleUnassignedScenes && sceneItems.isNotEmpty()) {
                 val sortedValues = sceneItems.toSortedMap().values.toList()
                 return sortedValues[safeIdx % sortedValues.size]
             }
@@ -57,12 +59,14 @@ class ExternalClipFrameSource(
             sceneIndex: Int,
             sceneIdsInOrder: List<Int>,
             sceneClipUris: Map<Int, Uri>,
-            fallbackClipUris: List<Uri>
+            fallbackClipUris: List<Uri>,
+            cycleUnassignedScenes: Boolean = true
         ): Uri? = resolveSlotForSceneIndex(
             sceneIndex = sceneIndex,
             sceneIdsInOrder = sceneIdsInOrder,
             sceneItems = sceneClipUris,
-            fallbackItems = fallbackClipUris
+            fallbackItems = fallbackClipUris,
+            cycleUnassignedScenes = cycleUnassignedScenes
         )
     }
 
@@ -93,7 +97,8 @@ class ExternalClipFrameSource(
             sceneIndex = sceneIndex,
             sceneIdsInOrder = sceneIdsInOrder,
             sceneClipUris = sceneClipUris,
-            fallbackClipUris = clipUris
+            fallbackClipUris = clipUris,
+            cycleUnassignedScenes = cycleUnassignedScenes
         ) ?: return null
 
         val key = uri.toString()

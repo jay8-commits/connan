@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.data.GlbAssetRepository
+import com.example.data.MediaVaultRepository
 import com.example.script.DirectStoryboardParser
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -136,6 +137,7 @@ fun PreviewScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val progress by viewModel.progress.collectAsStateWithLifecycle()
     val activeCheckpoint by viewModel.activeCheckpoint.collectAsStateWithLifecycle()
+    val mediaVaultEntries by viewModel.mediaVaultEntries.collectAsStateWithLifecycle()
     val resolved3dTier = remember(settings.safe3dMode, settings.doctor3dReport, settings.rememberedDevice3dTier) {
         Safe3dSupport.resolveEffective3dTier(
             mode = settings.safe3dMode,
@@ -185,11 +187,15 @@ fun PreviewScreen(
         if (trimmed.isEmpty()) null else DirectStoryboardParser.parse(rawInput = trimmed, style = selectedStyle)
     }
 
-    val attachedSceneImageUris = remember(settings.sceneVideoClips) {
-        settings.sceneVideoClips
-            .filter { it.mediaType == SceneMediaType.IMAGE }
-            .associate { it.sceneId to it.uriString }
+    val resolvedMediaBindings = remember(scriptMediaParsed, settings.sceneVideoClips, mediaVaultEntries) {
+        MediaVaultRepository.resolveSceneMediaBindings(
+            scenes = scriptMediaParsed?.scenes.orEmpty(),
+            perSceneOverrides = settings.sceneVideoClips,
+            vaultEntries = mediaVaultEntries
+        )
     }
+
+    val attachedSceneImageUris = resolvedMediaBindings.sceneImageUris
     val previewImageRequests = remember(scriptContentHash, attachedSceneImageUris) {
         val parsed = scriptMediaParsed ?: return@remember emptyList()
         ImageAssetRepository.extractSceneImageRequests(
@@ -230,11 +236,7 @@ fun PreviewScreen(
         }
     }
 
-    val attachedSceneVideoUris = remember(settings.sceneVideoClips) {
-        settings.sceneVideoClips
-            .filter { it.mediaType == SceneMediaType.VIDEO }
-            .associate { it.sceneId to it.uriString }
-    }
+    val attachedSceneVideoUris = resolvedMediaBindings.sceneVideoUris
     val previewVideoRequests = remember(scriptContentHash, attachedSceneVideoUris) {
         val parsed = scriptMediaParsed ?: return@remember emptyList()
         VideoClipRepository.extractSceneVideoRequests(
@@ -550,6 +552,9 @@ fun PreviewScreen(
                         .testTag("preview_webview_container")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val vaultSig = remember(mediaVaultEntries) {
+                            mediaVaultEntries.joinToString(",") { "${it.fileName}:${it.modifiedAtMs}" }.hashCode()
+                        }
                         key(webViewReloadNonce) {
                             AndroidView(
                                 factory = { ctx ->
@@ -600,6 +605,7 @@ fun PreviewScreen(
                                                     request: WebResourceRequest?
                                                 ): WebResourceResponse? {
                                                     return GlbAssetRepository.interceptWebViewRequest(ctx, request)
+                                                        ?: MediaVaultRepository.interceptWebViewRequest(ctx, request)
                                                         ?: ImageAssetRepository.interceptWebViewRequest(ctx, request)
                                                         ?: VideoClipRepository.interceptWebViewRequest(ctx, request)
                                                         ?: super.shouldInterceptRequest(view, request)
@@ -671,7 +677,7 @@ fun PreviewScreen(
                                         webViewRef = wv
                                         val activeImages = if (imageRequestKey.isNotEmpty()) resolvedSceneImages else emptyMap()
                                         val activeVideos = if (videoRequestKey.isNotEmpty()) resolvedSceneVideos else emptyMap()
-                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}_${resolvedImagesKey.hashCode()}_${resolvedVideosKey.hashCode()}"
+                                        val newDocKey = "${webViewReloadNonce}_${previewPlan.htmlDocument.hashCode()}_${previewPlan.aspectRatioKey}_${resolved3dTier.storageKey}_${resolvedImagesKey.hashCode()}_${resolvedVideosKey.hashCode()}_$vaultSig"
                                         if (loadedDocKey != newDocKey) {
                                             loadedDocKey = newDocKey
                                             pageLoaded = false
@@ -682,7 +688,8 @@ fun PreviewScreen(
                                                 htmlDocument = previewPlan.htmlDocument,
                                                 safe3dTier = resolved3dTier,
                                                 sceneImagesDataUrls = activeImages,
-                                                sceneVideos = activeVideos
+                                                sceneVideos = activeVideos,
+                                                vaultEntries = mediaVaultEntries
                                             )
                                             wv.loadDataWithBaseURL(
                                                 WebViewFrameRenderer.ASSET_BASE_URL,

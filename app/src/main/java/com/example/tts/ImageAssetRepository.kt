@@ -809,6 +809,15 @@ class ImageAssetRepository(
 
     fun clearCache(): Int = clearCache(imageDir())
 
+    fun invalidateLocalUriCache(localUriString: String): Boolean {
+        val cleanUri = localUriString.trim()
+        if (cleanUri.isEmpty()) return false
+        val hashHex = sha256Hex("local|$cleanUri").take(12)
+        val filename = "local_${hashHex}.jpg"
+        val destFile = resolveImageFileByName(imageDir(), filename) ?: return false
+        return if (destFile.exists()) runCatching { destFile.delete() }.getOrDefault(false) else false
+    }
+
     fun resolveOrDownloadImage(
         rawQuery: String,
         rawSource: String = "auto",

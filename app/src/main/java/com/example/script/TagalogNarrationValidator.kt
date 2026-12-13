@@ -4,6 +4,19 @@ object TagalogNarrationValidator {
 
     private val SPEAKER_PREFIX_REGEX = Regex("^(?:narrator|speaker|voiceover|tagapagsalaysay|scene\\s*\\d+)\\s*:\\s*", RegexOption.IGNORE_CASE)
 
+    private val MEDIA_BRACKET_DIRECTIVE_REGEX = Regex(
+        """\[\s*(?:media|media_file|image|image_file|video|video_file|file)\s*[:=]\s*[^\]\r\n]+\]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MEDIA_AT_PAREN_REGEX = Regex(
+        """@media\s*\(\s*[^)\r\n]+\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MEDIA_AT_COLON_REGEX = Regex(
+        """@media\s*[:=]\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|\S+)""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val CONTROL_OR_REPLACEMENT_REGEX = Regex("[\\uFFFD\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]")
 
     private val LITERAL_IDIOM_OR_META_PATTERNS = listOf(
@@ -14,8 +27,16 @@ object TagalogNarrationValidator {
         "narration here"
     )
 
+    fun stripMediaDirectives(raw: String): String {
+        if (!raw.contains('[') && !raw.contains('@')) return raw
+        return raw
+            .let { MEDIA_BRACKET_DIRECTIVE_REGEX.replace(it, " ") }
+            .let { MEDIA_AT_PAREN_REGEX.replace(it, " ") }
+            .let { MEDIA_AT_COLON_REGEX.replace(it, " ") }
+    }
+
     fun cleanForTts(raw: String): String {
-        var s = raw.trim()
+        var s = stripMediaDirectives(raw).trim()
         s = SPEAKER_PREFIX_REGEX.replace(s, "")
         s = stripStageBrackets(s, '[', ']', maxSpan = 40)
         s = stripStageBrackets(s, '(', ')', maxSpan = 30)
@@ -23,18 +44,18 @@ object TagalogNarrationValidator {
     }
 
     /**
-     * Cleans speaker prefixes and parenthetical notes while keeping Eleven v4 inline
+     * Cleans speaker prefixes, media filename tags, and parenthetical notes while keeping Eleven v4 inline
      * expressive audio tags such as [whispers], [tense], or [excited] intact.
      */
     fun cleanPreservingAudioTags(raw: String): String {
-        var s = raw.trim()
+        var s = stripMediaDirectives(raw).trim()
         s = SPEAKER_PREFIX_REGEX.replace(s, "")
         s = stripStageBrackets(s, '(', ')', maxSpan = 30)
         return s.replace(Regex("\\s+"), " ").trim()
     }
 
     fun stripAudioTags(raw: String): String =
-        stripStageBrackets(raw, '[', ']', maxSpan = 80).replace(Regex("\\s+"), " ").trim()
+        stripStageBrackets(stripMediaDirectives(raw), '[', ']', maxSpan = 80).replace(Regex("\\s+"), " ").trim()
 
     private fun stripStageBrackets(input: String, open: Char, close: Char, maxSpan: Int): String {
         if (!input.contains(open)) return input

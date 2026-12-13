@@ -103,12 +103,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BuiltInPrompts
+import com.example.data.MediaVaultEntry
 import com.example.script.DirectStoryboardParser
 import com.example.model.BgmSourceMode
 import com.example.model.PipelineStep
@@ -117,6 +119,7 @@ import com.example.model.SceneVideoAttachment
 import com.example.model.TtsProviderType
 import com.example.model.VideoAspectRatio
 import com.example.render.Safe3dSupport
+import com.example.tts.ImageAssetRepository
 import com.example.ui.theme.BrushedGoldGradientBrush
 import com.example.ui.theme.ForgeAmber
 import com.example.ui.theme.ForgeCoral
@@ -159,6 +162,8 @@ fun StudioScreen(
     val doctor3dLiveStatus by viewModel.doctor3dLiveStatus.collectAsStateWithLifecycle()
     val glbModels by viewModel.glbModels.collectAsStateWithLifecycle()
     val extractingSceneVideoId by viewModel.extractingSceneVideoId.collectAsStateWithLifecycle()
+    val mediaVaultEntries by viewModel.mediaVaultEntries.collectAsStateWithLifecycle()
+    val isImportingVaultMedia by viewModel.isImportingVaultMedia.collectAsStateWithLifecycle()
     val detectedVoices by viewModel.detectedVoices.collectAsStateWithLifecycle()
     val phoneVoices by viewModel.phoneVoices.collectAsStateWithLifecycle()
     val testingVoiceSlotId by viewModel.testingVoiceSlotId.collectAsStateWithLifecycle()
@@ -201,15 +206,11 @@ fun StudioScreen(
         }
     )
 
-    val nextBulkStartSceneId = remember(settings.sceneVideoClips) {
-        (settings.sceneVideoClips.maxOfOrNull { it.sceneId } ?: 0) + 1
-    }
-
-    val bulkSceneMediaLauncher = rememberLauncherForActivityResult(
+    val vaultBulkMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
         onResult = { uris ->
             if (uris.isNotEmpty()) {
-                viewModel.attachMultipleSceneMedia(uris, startSceneId = nextBulkStartSceneId)
+                viewModel.importBulkMediaToVault(uris)
             }
         }
     )
@@ -224,6 +225,7 @@ fun StudioScreen(
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
     var activeStep by rememberSaveable { mutableIntStateOf(0) }
+    var mediaVaultExpanded by rememberSaveable { mutableStateOf(true) }
     var sceneClipsExpanded by rememberSaveable { mutableStateOf(false) }
     var masterAudioExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -343,6 +345,26 @@ fun StudioScreen(
                         },
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    MediaVaultAccordionCard(
+                        expanded = mediaVaultExpanded || isImportingVaultMedia,
+                        onToggleExpand = { mediaVaultExpanded = !mediaVaultExpanded },
+                        vaultEntries = mediaVaultEntries,
+                        isImporting = isImportingVaultMedia,
+                        onBulkImportClick = {
+                            vaultBulkMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        onCopyFilename = { fileName ->
+                            clipboardManager.setText(AnnotatedString(fileName))
+                            viewModel.notifyMessage("Copied filename '$fileName'")
+                        },
+                        onDeleteFile = { fileName ->
+                            viewModel.deleteVaultMediaFile(fileName)
+                        },
+                        onClearVault = { viewModel.clearMediaVault() }
+                    )
+
                     SceneClipsAccordionCard(
                         expanded = sceneClipsExpanded || extractingSceneVideoId != null,
                         onToggleExpand = { sceneClipsExpanded = !sceneClipsExpanded },
@@ -353,11 +375,6 @@ fun StudioScreen(
                         extractingSceneId = extractingSceneVideoId,
                         onAttachClipClick = {
                             sceneMediaLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                            )
-                        },
-                        onBulkAttachClick = {
-                            bulkSceneMediaLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
@@ -1335,6 +1352,293 @@ private fun DirectScriptInputCard(
 }
 
 @Composable
+private fun MediaVaultAccordionCard(
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    vaultEntries: List<MediaVaultEntry>,
+    isImporting: Boolean,
+    onBulkImportClick: () -> Unit,
+    onCopyFilename: (String) -> Unit,
+    onDeleteFile: (String) -> Unit,
+    onClearVault: () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "mediaVaultChevron"
+    )
+    Card(
+        colors = CardDefaults.cardColors(containerColor = StudioSurface),
+        border = BorderStroke(1.dp, ObsidianSpecularBorderBrush),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("media_vault_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpand() }
+                    .minimumInteractiveComponentSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("accordion_media_vault"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ForgeGold.copy(alpha = 0.14f))
+                            .border(1.dp, ForgeGold.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Collections,
+                            contentDescription = "Media Vault",
+                            tint = ForgeGold,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Media Vault (By Filename)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Bulk store photos & videos — keeps exact names",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = if (vaultEntries.isNotEmpty()) ForgeGold.copy(alpha = 0.14f) else StudioSurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (vaultEntries.isNotEmpty()) ForgeGold.copy(alpha = 0.45f) else StudioOutlineSpecular
+                        )
+                    ) {
+                        Text(
+                            text = if (vaultEntries.isEmpty()) "Empty" else "${vaultEntries.size} Files",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (vaultEntries.isNotEmpty()) ForgeGold else TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse Media Vault" else "Expand Media Vault",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, StudioOutlineSpecular.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Script pulls exact files: JSON \"media\": \"clip.mp4\"  •  Text [media: photo.jpg]  •  HTML tf_media/photo.jpg",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onBulkImportClick,
+                        enabled = !isImporting,
+                        border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.72f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = ForgeGold.copy(alpha = 0.09f),
+                            contentColor = ForgeGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("vault_bulk_import_button")
+                    ) {
+                        if (isImporting) {
+                            CircularProgressIndicator(
+                                color = ForgeGold,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Importing to Media Vault...",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ForgeGold,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Collections,
+                                contentDescription = "Import Bulk Videos and Photos to Media Vault",
+                                tint = ForgeGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Import Bulk Videos & Photos (Keep Filenames)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ForgeGold,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (vaultEntries.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            vaultEntries.forEachIndexed { idx, entry ->
+                                val isPhoto = entry.mediaType == SceneMediaType.IMAGE
+                                val badgeColor = if (isPhoto) ForgeGold else ForgeCyan
+                                Surface(
+                                    color = StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, StudioOutlineSpecular.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            color = badgeColor.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(0.6.dp, badgeColor.copy(alpha = 0.4f))
+                                        ) {
+                                            Text(
+                                                text = if (isPhoto) "PHOTO" else "VIDEO",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.fileName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = ImageAssetRepository.formatBytes(entry.fileSizeBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onCopyFilename(entry.fileName) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("copy_vault_file_$idx")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = "Copy filename ${entry.fileName}",
+                                                tint = ForgeGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteFile(entry.fileName) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("delete_vault_file_$idx")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete ${entry.fileName} from Media Vault",
+                                                tint = TextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = onClearVault,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clear_media_vault_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Clear Media Vault",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clear Vault", color = TextSecondary, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SceneClipsAccordionCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
@@ -1344,7 +1648,6 @@ private fun SceneClipsAccordionCard(
     attachedClips: List<SceneVideoAttachment>,
     extractingSceneId: Int?,
     onAttachClipClick: () -> Unit,
-    onBulkAttachClick: () -> Unit,
     onRemoveClip: (Int) -> Unit,
     onClearAll: () -> Unit
 ) {
@@ -1388,21 +1691,21 @@ private fun SceneClipsAccordionCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Videocam,
-                            contentDescription = "Scene Clips",
+                            contentDescription = "Per-Scene Override",
                             tint = ForgeCyan,
                             modifier = Modifier.size(17.dp)
                         )
                     }
                     Column {
                         Text(
-                            text = "Scene Media (Videos & Photos)",
+                            text = "Per-Scene Override (Optional)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Attach MP4 videos or JPG/PNG photos per scene",
+                            text = "Optional manual pin per Scene # (overrides script)",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -1423,7 +1726,7 @@ private fun SceneClipsAccordionCard(
                         )
                     ) {
                         Text(
-                            text = if (attachedClips.isEmpty()) "0 Media" else "${attachedClips.size} Attached",
+                            text = if (attachedClips.isEmpty()) "0 Overrides" else "${attachedClips.size} Pinned",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (attachedClips.isNotEmpty()) ForgeCyan else TextSecondary,
                             fontWeight = FontWeight.SemiBold,
@@ -1434,7 +1737,7 @@ private fun SceneClipsAccordionCard(
                     }
                     Icon(
                         imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "Collapse Scene Clips" else "Expand Scene Clips",
+                        contentDescription = if (expanded) "Collapse Per-Scene Override" else "Expand Per-Scene Override",
                         tint = TextSecondary,
                         modifier = Modifier
                             .size(20.dp)
@@ -1542,13 +1845,13 @@ private fun SceneClipsAccordionCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.FileUpload,
-                                contentDescription = "Attach Video or Photo to Scene",
+                                contentDescription = "Pin Video or Photo Override to Scene",
                                 tint = ForgeCyan,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Attach Video / Photo (Scene $selectedSceneId)",
+                                text = "Pin Override Media (Scene $selectedSceneId)",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = ForgeCyan,
                                 fontWeight = FontWeight.Bold,
@@ -1557,39 +1860,6 @@ private fun SceneClipsAccordionCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = onBulkAttachClick,
-                        enabled = extractingSceneId == null,
-                        border = BorderStroke(1.dp, ForgeGold.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = ForgeGold.copy(alpha = 0.08f),
-                            contentColor = ForgeGold
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("bulk_attach_scene_media_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Collections,
-                            contentDescription = "Bulk Add Videos and Photos",
-                            tint = ForgeGold,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val bulkStartId = (attachedClips.maxOfOrNull { it.sceneId } ?: 0) + 1
-                        Text(
-                            text = "Bulk Add Videos & Photos (Scenes $bulkStartId+)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ForgeGold,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
 
                     if (attachedClips.isNotEmpty()) {

@@ -583,7 +583,8 @@ data class SceneScript(
     val storyNiche: StoryNiche? = null,
     val imageQuery: String = "",
     val imageSource: String = "auto",
-    val videoQuery: String = ""
+    val videoQuery: String = "",
+    val mediaFile: String = ""
 ) {
     val effectiveVisualDescription: String
         get() = visualDescription.ifBlank { backgroundPrompt }

@@ -484,10 +484,12 @@ object JsonSanitizer {
         episodeTitle: String = "",
         rootNiche: StoryNiche? = null
     ): SceneScript {
+        val mediaFile = extractMediaFileFromJson(obj)
         val isStudioChoreography = obj.has("narration") ||
             obj.has("bgTheme") ||
             obj.has("actors") ||
-            (obj.has("camera") && obj.optJSONObject("camera") != null)
+            (obj.has("camera") && obj.optJSONObject("camera") != null) ||
+            mediaFile.isNotBlank()
 
         if (!isStudioChoreography) {
             for (key in REQUIRED_KEYS) {
@@ -533,8 +535,20 @@ object JsonSanitizer {
         val studioSynthesizedVisual = if (isStudioChoreography && rawVisualDesc.isEmpty() && rawBgPrompt.isEmpty()) {
             synthesizeStudioVisualDescription(bgTheme, cameraSpec, actorsList, fxKey, calloutText)
         } else ""
-        val bgPrompt = rawBgPrompt.ifBlank { rawVisualDesc.ifBlank { studioSynthesizedVisual } }
-        val visualDesc = rawVisualDesc.ifBlank { rawBgPrompt.ifBlank { studioSynthesizedVisual } }
+        val bgPrompt = rawBgPrompt.ifBlank {
+            rawVisualDesc.ifBlank {
+                studioSynthesizedVisual.ifBlank {
+                    if (mediaFile.isNotBlank()) "Media Vault: $mediaFile" else ""
+                }
+            }
+        }
+        val visualDesc = rawVisualDesc.ifBlank {
+            rawBgPrompt.ifBlank {
+                studioSynthesizedVisual.ifBlank {
+                    if (mediaFile.isNotBlank()) "Media Vault: $mediaFile" else ""
+                }
+            }
+        }
 
         val camRaw = obj.optString("camera_motion", "").trim().uppercase().ifBlank {
             mapStudioPresetToCameraMotion(cameraSpec.preset, index).name
@@ -739,8 +753,29 @@ object JsonSanitizer {
             storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
             imageQuery = imageQuery,
             imageSource = imageSource,
-            videoQuery = videoQuery
+            videoQuery = videoQuery,
+            mediaFile = mediaFile
         )
+    }
+
+    fun extractMediaFileFromJson(obj: JSONObject): String {
+        val candidateKeys = listOf(
+            "media_file",
+            "mediaFile",
+            "media",
+            "image_file",
+            "imageFile",
+            "video_file",
+            "videoFile",
+            "file"
+        )
+        for (key in candidateKeys) {
+            val raw = obj.optString(key, "").trim()
+            if (raw.isNotEmpty() && !raw.equals("null", ignoreCase = true)) {
+                return raw
+            }
+        }
+        return ""
     }
 
     fun parseActorsArray(arr: JSONArray?): List<StudioActorSpec> {

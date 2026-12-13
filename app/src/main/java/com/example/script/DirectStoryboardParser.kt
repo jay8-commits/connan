@@ -623,6 +623,7 @@ $normalizedSvg
                 val videoQuery = obj.optString("videoQuery", "")
                     .ifBlank { obj.optString("video_query", "") }
                     .trim()
+                val mediaFile = JsonSanitizer.extractMediaFileFromJson(obj)
 
                 parsedScenes.add(
                     SceneScript(
@@ -654,7 +655,8 @@ $normalizedSvg
                         storyNiche = rootNiche ?: StoryNiche.SA_BAYANG_ITO,
                         imageQuery = imageQuery,
                         imageSource = imageSource,
-                        videoQuery = videoQuery
+                        videoQuery = videoQuery,
+                        mediaFile = mediaFile
                     )
                 )
             }
@@ -707,12 +709,113 @@ $normalizedSvg
         return markup.substring(p + 1, close).trim()
     }
 
+    private val PLAIN_MEDIA_BRACKET_REGEX = Regex(
+        """\[\s*(?:media|media_file|image|image_file|video|video_file|file)\s*[:=]\s*([^\]\r\n]+)\]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PLAIN_MEDIA_AT_PAREN_REGEX = Regex(
+        """@media\s*\(\s*([^)\r\n]+)\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PLAIN_MEDIA_AT_COLON_REGEX = Regex(
+        """@media\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|(\S+))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun extractMediaDirective(rawLine: String): Pair<String, String> {
+        var foundFile = ""
+        var text = rawLine
+
+        PLAIN_MEDIA_BRACKET_REGEX.find(text)?.let { m ->
+            foundFile = m.groupValues[1].trim().trim('"', '\'')
+            text = PLAIN_MEDIA_BRACKET_REGEX.replace(text, " ")
+        }
+        PLAIN_MEDIA_AT_PAREN_REGEX.find(text)?.let { m ->
+            if (foundFile.isEmpty()) {
+                foundFile = m.groupValues[1].trim().trim('"', '\'')
+            }
+            text = PLAIN_MEDIA_AT_PAREN_REGEX.replace(text, " ")
+        }
+        PLAIN_MEDIA_AT_COLON_REGEX.find(text)?.let { m ->
+            if (foundFile.isEmpty()) {
+                foundFile = (m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }).trim()
+            }
+            text = PLAIN_MEDIA_AT_COLON_REGEX.replace(text, " ")
+        }
+        return text.trim() to foundFile
+    }
+
+    private data class TaggedPlainSegment(
+        val text: String,
+        val mediaFile: String
+    )
+
     fun parsePlainTagalogText(
         rawText: String,
         style: AnimationStyle
     ): List<SceneScript> {
-        val chunks = splitIntoBalancedScenes(rawText)
-        require(chunks.isNotEmpty()) {
+        val rawLines = rawText
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split('\n')
+
+        val groupedBlocks = mutableListOf<TaggedPlainSegment>()
+        var pendingDirective = ""
+        var currentMedia = ""
+        val currentParagraph = StringBuilder()
+
+        fun flushParagraph() {
+            val combined = currentParagraph.toString().trim()
+            currentParagraph.setLength(0)
+            if (combined.isNotEmpty()) {
+                groupedBlocks.add(TaggedPlainSegment(combined, currentMedia))
+                currentMedia = ""
+            }
+        }
+
+        for (line in rawLines) {
+            val trimmedLine = line.trim()
+            if (trimmedLine.isEmpty()) {
+                flushParagraph()
+                continue
+            }
+            val (cleanLineText, lineMedia) = extractMediaDirective(trimmedLine)
+            if (lineMedia.isNotEmpty()) {
+                if (cleanLineText.isEmpty()) {
+                    flushParagraph()
+                    pendingDirective = lineMedia
+                    continue
+                } else {
+                    flushParagraph()
+                    currentMedia = lineMedia
+                    pendingDirective = ""
+                    currentParagraph.append(cleanLineText)
+                    flushParagraph()
+                    continue
+                }
+            }
+            if (pendingDirective.isNotEmpty()) {
+                flushParagraph()
+                currentMedia = pendingDirective
+                pendingDirective = ""
+            }
+            if (currentParagraph.isNotEmpty()) currentParagraph.append(' ')
+            currentParagraph.append(cleanLineText)
+        }
+        flushParagraph()
+
+        val hasAnyDirective = groupedBlocks.any { it.mediaFile.isNotEmpty() }
+        val sceneInputs: List<TaggedPlainSegment> = if (!hasAnyDirective) {
+            splitIntoBalancedScenes(rawText).map { TaggedPlainSegment(it, "") }
+        } else {
+            groupedBlocks.flatMap { seg ->
+                splitIntoBalancedScenes(seg.text).map { chunk ->
+                    TaggedPlainSegment(chunk, seg.mediaFile)
+                }
+            }
+        }
+
+        require(sceneInputs.isNotEmpty()) {
             "Script has no speakable lines. Paste at least one sentence."
         }
 
@@ -722,7 +825,8 @@ $normalizedSvg
         val lockedOutfitHex = "#2563EB"
         val lockedHairHex = "#1E293B"
 
-        return chunks.mapIndexed { idx, rawChunk ->
+        return sceneInputs.mapIndexed { idx, seg ->
+            val rawChunk = seg.text
             val cleanNarration = TagalogNarrationValidator.cleanPreservingAudioTags(rawChunk)
                 .ifBlank { rawChunk.trim() }
 
@@ -766,7 +870,8 @@ $normalizedSvg
                 visualDescription = visualDesc,
                 hasCharacter = contextCue.hasCharacter,
                 lightingState = contextCue.lightingState,
-                hudUnit = contextCue.hudUnit
+                hudUnit = contextCue.hudUnit,
+                mediaFile = seg.mediaFile
             )
         }
     }

@@ -1523,35 +1523,27 @@ class VideoGenerationService : Service() {
             sceneStartMsList = stitchedAudio.sceneStartMs
             sceneEndMsList = stitchedAudio.sceneEndMs
 
-            // STEP 3: USER MEDIA (VIDEOS & PHOTOS) / CUSTOM HTML STAGE
-            val effectiveAttachedVideoUris = LinkedHashMap<Int, String>().apply {
-                settings.sceneVideoClips
-                    .filter {
-                        it.mediaType == com.example.model.SceneMediaType.VIDEO &&
-                            it.sceneId > 0 &&
-                            it.uriString.isNotBlank()
-                    }
-                    .forEach { put(it.sceneId, it.uriString) }
-                batchItemForRetry?.sceneVideoUris?.forEach { (sid, uriStr) ->
-                    if (sid > 0 && uriStr.isNotBlank()) {
-                        put(sid, uriStr)
-                    }
-                }
+            // STEP 3: USER MEDIA (MEDIA VAULT + PER-SCENE OVERRIDE) / CUSTOM HTML STAGE
+            val vaultEntries = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.example.data.MediaVaultRepository(applicationContext).listEntries()
+                }.getOrElse { emptyList() }
             }
-            val effectiveAttachedImageUris = LinkedHashMap<Int, String>().apply {
-                settings.sceneVideoClips
-                    .filter {
-                        it.mediaType == com.example.model.SceneMediaType.IMAGE &&
-                            it.sceneId > 0 &&
-                            it.uriString.isNotBlank()
-                    }
-                    .forEach { put(it.sceneId, it.uriString) }
-                batchItemForRetry?.sceneImageUris?.forEach { (sid, uriStr) ->
-                    if (sid > 0 && uriStr.isNotBlank()) {
-                        put(sid, uriStr)
-                    }
-                }
+            val resolvedMedia = com.example.data.MediaVaultRepository.resolveSceneMediaBindings(
+                scenes = scenes,
+                perSceneOverrides = settings.sceneVideoClips,
+                vaultEntries = vaultEntries,
+                explicitOverrideVideos = batchItemForRetry?.sceneVideoUris.orEmpty(),
+                explicitOverrideImages = batchItemForRetry?.sceneImageUris.orEmpty()
+            )
+            if (resolvedMedia.unresolvedScriptFiles.isNotEmpty()) {
+                val missingSummary = resolvedMedia.unresolvedScriptFiles
+                    .take(5)
+                    .joinToString(", ") { (sid, name) -> "Scene $sid: '$name'" }
+                appendWarning("Media Vault missing referenced file(s): $missingSummary")
             }
+            val effectiveAttachedVideoUris = resolvedMedia.sceneVideoUris
+            val effectiveAttachedImageUris = resolvedMedia.sceneImageUris
 
             val timelineScenes = mutableListOf<TimelineScene>()
             val previewScenes = mutableListOf<TimelineScene>()
@@ -1587,6 +1579,9 @@ class VideoGenerationService : Service() {
                     }
                 }
                 val hasUploadedMedia = combinedSceneMediaUris.isNotEmpty() || importedClipUris.isNotEmpty()
+                val scriptUsesExactFilenamePull = resolvedMedia.matchedVaultFiles.isNotEmpty() ||
+                    resolvedMedia.unresolvedScriptFiles.isNotEmpty() ||
+                    scenes.any { it.mediaFile.isNotBlank() }
                 val clipSource = if (hasUploadedMedia) {
                     ExternalClipFrameSource(
                         context = applicationContext,
@@ -1596,7 +1591,8 @@ class VideoGenerationService : Service() {
                         sceneClipUris = combinedSceneMediaUris,
                         sceneIdsInOrder = scenes.mapIndexed { idx, s ->
                             s.sceneId.takeIf { it > 0 } ?: (idx + 1)
-                        }
+                        },
+                        cycleUnassignedScenes = importedClipUris.isNotEmpty() || !scriptUsesExactFilenamePull
                     ).also { externalClipFrameSource = it }
                 } else {
                     null
@@ -1749,7 +1745,8 @@ class VideoGenerationService : Service() {
                     safe3dTier = active3dTier,
                     sceneImagesDataUrls = sceneImagesDataUrls,
                     sceneVideos = sceneVideos,
-                    sceneTimeSpans = sceneTimeSpans
+                    sceneTimeSpans = sceneTimeSpans,
+                    vaultEntries = vaultEntries
                 )
                 webViewFrameRenderer = renderer
 

@@ -831,6 +831,14 @@ class VideoClipRepository(
 
     fun clearCache(): Int = clearCache(videoDir())
 
+    fun invalidateLocalUriCache(localUriString: String): Boolean {
+        val cleanUri = localUriString.trim()
+        if (cleanUri.isEmpty()) return false
+        val clipHash = computeClipHash("uri:$cleanUri")
+        val clipDir = File(videoDir(), clipHash)
+        return if (clipDir.exists()) runCatching { clipDir.deleteRecursively() }.getOrDefault(false) else false
+    }
+
     fun resolveVideoClip(
         request: SceneVideoRequest,
         pexelsApiKey: String = ""
