@@ -201,11 +201,15 @@ fun StudioScreen(
         }
     )
 
+    val nextBulkStartSceneId = remember(settings.sceneVideoClips) {
+        (settings.sceneVideoClips.maxOfOrNull { it.sceneId } ?: 0) + 1
+    }
+
     val bulkSceneMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(20),
+        contract = ActivityResultContracts.PickMultipleVisualMedia(),
         onResult = { uris ->
             if (uris.isNotEmpty()) {
-                viewModel.attachMultipleSceneMedia(uris, startSceneId = 1)
+                viewModel.attachMultipleSceneMedia(uris, startSceneId = nextBulkStartSceneId)
             }
         }
     )
@@ -344,7 +348,7 @@ fun StudioScreen(
                         onToggleExpand = { sceneClipsExpanded = !sceneClipsExpanded },
                         detectedSceneIds = detectedSceneIds,
                         selectedSceneId = targetSceneVideoId,
-                        onSelectSceneId = { targetSceneVideoId = it.coerceIn(1, 99) },
+                        onSelectSceneId = { targetSceneVideoId = it.coerceAtLeast(1) },
                         attachedClips = settings.sceneVideoClips,
                         extractingSceneId = extractingSceneVideoId,
                         onAttachClipClick = {
@@ -1462,7 +1466,7 @@ private fun SceneClipsAccordionCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val chipIds = (detectedSceneIds + selectedSceneId).distinct().sorted()
+                            val chipIds = (detectedSceneIds + attachedClips.map { it.sceneId } + selectedSceneId).distinct().sorted()
                             chipIds.forEach { sid ->
                                 val isSelected = sid == selectedSceneId
                                 FilterChip(
@@ -1499,7 +1503,7 @@ private fun SceneClipsAccordionCard(
                             )
                         }
                         IconButton(
-                            onClick = { onSelectSceneId((selectedSceneId + 1).coerceAtMost(99)) },
+                            onClick = { onSelectSceneId(selectedSceneId + 1) },
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -1576,8 +1580,9 @@ private fun SceneClipsAccordionCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
+                        val bulkStartId = (attachedClips.maxOfOrNull { it.sceneId } ?: 0) + 1
                         Text(
-                            text = "Bulk Add Videos & Photos (Scenes 1..N)",
+                            text = "Bulk Add Videos & Photos (Scenes $bulkStartId+)",
                             style = MaterialTheme.typography.labelLarge,
                             color = ForgeGold,
                             fontWeight = FontWeight.Bold,

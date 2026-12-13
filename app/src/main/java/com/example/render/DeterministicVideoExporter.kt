@@ -410,20 +410,20 @@ class DeterministicVideoExporter(
                         setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FPS)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     }
-                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    videoEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    inputSurface = videoEncoder.createInputSurface()
-                    videoEncoder.start()
+                    val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    videoEncoder = enc
+                    enc.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    inputSurface = enc.createInputSurface()
+                    enc.start()
 
-                    segMuxer = MediaMuxer(segFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    val mux = MediaMuxer(segFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    segMuxer = mux
                     var videoTrackIndex = -1
                     var muxerStarted = false
                     val pendingVideo = mutableListOf<PendingPacket>()
                     val videoBufferInfo = MediaCodec.BufferInfo()
 
                     fun drainSegVideo(endOfStream: Boolean) {
-                        val enc = videoEncoder ?: return
-                        val mux = segMuxer ?: return
                         var stallLoops = 0
                         while (true) {
                             val outIdx = enc.dequeueOutputBuffer(
@@ -728,13 +728,13 @@ class DeterministicVideoExporter(
             val safeVideoFormat = videoFormat
                 ?: throw IllegalStateException("Walang video track sa segment ${firstSegFile.name}.")
 
-            val usePreMuxedM4a = preMuxedM4aFile != null && preMuxedM4aFile.exists() && preMuxedM4aFile.length() > 128L
+            val validPreMuxedM4a = preMuxedM4aFile?.takeIf { it.exists() && it.length() > 128L }
             finalMuxer = MediaMuxer(outputMp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val videoTrackIndex = finalMuxer.addTrack(safeVideoFormat)
 
-            if (usePreMuxedM4a) {
+            if (validPreMuxedM4a != null) {
                 m4aAudioExtractor = MediaExtractor().apply {
-                    setDataSource(preMuxedM4aFile!!.absolutePath)
+                    setDataSource(validPreMuxedM4a.absolutePath)
                 }
                 var m4aTrackIdx = -1
                 var m4aFormat: MediaFormat? = null

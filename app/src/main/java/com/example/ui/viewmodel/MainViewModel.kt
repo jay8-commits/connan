@@ -1686,17 +1686,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): File? = runCatching {
         val rawExt = displayName.substringAfterLast('.', "").lowercase().replace(Regex("[^a-z0-9]"), "")
         val ext = rawExt.ifBlank { if (mediaType == SceneMediaType.IMAGE) "jpg" else "mp4" }
-        val outFile = File(sceneMediaDir(), "scene_${sceneId}_${System.currentTimeMillis()}.$ext")
+        val outFile = File(sceneMediaDir(), "scene_${sceneId}_${System.nanoTime()}.$ext")
         appContext.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(outFile).use { out ->
                 val buf = ByteArray(16 * 1024)
                 var total = 0L
-                val maxBytes = 64L * 1024L * 1024L
+                val maxBytes = 512L * 1024L * 1024L
                 while (true) {
                     val read = input.read(buf)
                     if (read <= 0) break
                     total += read
-                    if (total > maxBytes) error("Media file exceeds 64 MB limit")
+                    if (total > maxBytes) error("Media file exceeds 512 MB limit")
                     out.write(buf, 0, read)
                 }
             }
@@ -1725,8 +1725,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun cleanupManagedMediaFile(uriString: String) {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
-        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-            val f = File(uri.path!!)
+        val uriPath = uri.path
+        if (uri.scheme == "file" && !uriPath.isNullOrBlank()) {
+            val f = File(uriPath)
             val root = runCatching { sceneMediaDir().canonicalPath }.getOrNull()
             val target = runCatching { f.canonicalPath }.getOrNull()
             if (root != null && target != null && target.startsWith(root)) {
@@ -1807,14 +1808,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun attachMultipleSceneMedia(uris: List<Uri>, startSceneId: Int = 1) {
         if (uris.isEmpty()) return
-        val baseId = startSceneId.coerceIn(1, 99)
+        val baseId = startSceneId.coerceAtLeast(1)
         viewModelScope.launch {
             _extractingSceneVideoId.value = baseId
             try {
                 val existingById = settings.value.sceneVideoClips.associateBy { it.sceneId }
                 val attachments = withContext(Dispatchers.IO) {
-                    uris.take(20).mapIndexedNotNull { idx, uri ->
-                        val sid = (baseId + idx).coerceIn(1, 99)
+                    uris.mapIndexedNotNull { idx, uri ->
+                        val sid = baseId + idx
                         val rawName = queryDisplayName(uri, fallback = "scene_$sid")
                         val mediaType = detectMediaType(uri, rawName)
                         val displayName = if (rawName.contains('.')) {
@@ -1841,6 +1842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 withContext(Dispatchers.IO) {
                     attachments.forEach { item ->
+                        _extractingSceneVideoId.value = item.sceneId
                         if (item.mediaType == SceneMediaType.IMAGE) {
                             runCatching { imageRepo.resolveLocalImage(item.uriString) }
                         } else {

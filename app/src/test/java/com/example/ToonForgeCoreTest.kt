@@ -1015,6 +1015,33 @@ class ToonForgeCoreTest {
         assertTrue(previewHtml.contains("My &lt;Test&gt; Story"))
         assertFalse(previewHtml.contains("CHICKEN_MENTOR"))
         assertFalse(previewHtml.contains("gsap-inline"))
+
+        // 5. Unlimited scenes (>20 and >99) work seamlessly for media routing and preview
+        val unlimitedIds = (1..150).toList()
+        val unlimitedMap = unlimitedIds.associateWith { sid -> "media_scene_$sid.jpg" }
+        assertEquals(
+            "media_scene_25.jpg",
+            ExternalClipFrameSource.resolveSlotForSceneIndex(24, unlimitedIds, unlimitedMap, emptyList())
+        )
+        assertEquals(
+            "media_scene_150.jpg",
+            ExternalClipFrameSource.resolveSlotForSceneIndex(149, unlimitedIds, unlimitedMap, emptyList())
+        )
+        val baseScene = plainParsed.scenes.first()
+        val manyTimelineScenes = (1..120).map { sid ->
+            TimelineScene(
+                scene = baseScene.copy(sceneId = sid, tagalogNarration = "Eksena numero $sid"),
+                startMs = (sid - 1) * 2000.0,
+                endMs = sid * 2000.0,
+                wordTimings = emptyList()
+            )
+        }
+        val manyPreviewHtml = UserMediaPreviewBuilder.buildHtmlDocument(
+            scenes = manyTimelineScenes,
+            title = "Long Story",
+            aspectRatio = VideoAspectRatio.LANDSCAPE_16_9
+        )
+        assertTrue(manyPreviewHtml.contains("\"id\":120"))
     }
 
     @Test

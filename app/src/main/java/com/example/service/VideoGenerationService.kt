@@ -1669,9 +1669,8 @@ class VideoGenerationService : Service() {
                 "ToonForge_${slug}_$stamp.mp4"
             }
 
-            val useWebViewEngine = directCustomHtmlDoc != null
-            val frameProvider: (suspend (Int, Double, Bitmap) -> Boolean)? = if (useWebViewEngine) {
-                val htmlDoc = directCustomHtmlDoc!!
+            val htmlDoc = directCustomHtmlDoc
+            val frameProvider: (suspend (Int, Double, Bitmap) -> Boolean)? = if (htmlDoc != null) {
                 publish(
                     PipelineStep.PUPPET_RENDER,
                     0.02f,

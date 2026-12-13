@@ -608,7 +608,7 @@ fun PreviewScreen(
                                                 override fun onPageFinished(view: WebView?, url: String?) {
                                                     val wv = view ?: return
                                                     if (rendererCrashed || webViewRef !== wv) return
-                                                    val hasGlbAssets = previewPlan?.htmlDocument?.contains(".glb", ignoreCase = true) == true
+                                                    val hasGlbAssets = previewPlan.htmlDocument.contains(".glb", ignoreCase = true)
                                                     if (!hasGlbAssets) {
                                                         waitingForModels = false
                                                         applyInitialPreviewHooks(wv)

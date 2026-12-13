@@ -40,7 +40,7 @@ Every render runs inside `VideoGenerationService` (an Android Foreground Service
 ### 3. User Videos, Photos & Optional Stock/3D Media (`com.example.render`, `com.example.tts`)
 No built-in cartoon templates or synthetic puppets are injected—your uploaded footage and photos stay front and center:
 - **Per-Scene & Bulk Video/Photo Picker (`StudioScreen` + `MainViewModel` + `ExternalClipFrameSource`)**:
-  - Uses Android's zero-permission **Photo Picker** (`PickVisualMedia` & `PickMultipleVisualMedia`) with `ImageAndVideo` support—pick a single **MP4 video** or **JPG/PNG photo** for any chosen Scene `#`, or bulk-select up to 20 mixed videos and photos to populate Scenes `1..N` sequentially in one tap.
+  - Uses Android's zero-permission **Photo Picker** (`PickVisualMedia` & `PickMultipleVisualMedia`) with `ImageAndVideo` support—pick a single **MP4 video** or **JPG/PNG photo** for any chosen Scene `#` (unlimited scene count), or bulk-select mixed videos and photos to populate Scenes `1..N+` sequentially across one or more batches.
   - Photos automatically respect EXIF orientation tags and render with smooth ken-burns zoom motion + subtle contrast scrims on a deep Obsidian stage (`#07080B`) via `SceneCompositor` and `UserMediaPreviewBuilder`; videos extract cached **12fps frame sequences** (`tf_vid/`) and cycle cleanly if a script has more scenes than attachments.
 - **Optional Stock Images (`ImageAssetRepository`) & Stock Videos (`VideoClipRepository`)**:
   - When a scene references `imageQuery` / `videoQuery` and no local upload overrides it, TWIS can fetch documentary photos from **Wikimedia Commons** / **Pexels** (`tf_img/`) or lightweight **Pexels** clips (`tf_vid/`) when a Pexels API key is configured.
