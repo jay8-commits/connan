@@ -1600,6 +1600,7 @@ class VideoGenerationService : Service() {
                 val (thumbW, thumbH) = when (aspectRatio) {
                     VideoAspectRatio.LANDSCAPE_16_9 -> 640 to 360
                     VideoAspectRatio.CLASSIC_4_3 -> 480 to 360
+                    VideoAspectRatio.PORTRAIT_3_4 -> 360 to 480
                     VideoAspectRatio.PORTRAIT_9_16 -> 360 to 640
                 }
                 publish(

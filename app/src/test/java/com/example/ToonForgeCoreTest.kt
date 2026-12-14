@@ -1636,6 +1636,7 @@ class ToonForgeCoreTest {
         val wrappedSvg = DirectStoryboardParser.buildCustomHtmlDocumentIfNeeded("<svg viewBox=\"0 0 1080 1920\"></svg>")
         assertTrue(wrappedSvg.contains("window.setAspectRatio"))
         assertTrue(wrappedSvg.contains("4:3"))
+        assertTrue(wrappedSvg.contains("3:4"))
 
         // 6. 4:3 Classic (1440x1080) parsing, batch serialization, captions, preview HTML, and 960x720 fallback
         assertEquals(VideoAspectRatio.CLASSIC_4_3, VideoAspectRatio.fromRaw("4:3"))
@@ -1686,6 +1687,56 @@ class ToonForgeCoreTest {
         )
         assertEquals(960, fallbackPlan43.last().width)
         assertEquals(720, fallbackPlan43.last().height)
+
+        // 7. 3:4 Portrait (1080x1440) parsing, batch serialization, captions, preview HTML, and 720x960 fallback
+        assertEquals(VideoAspectRatio.PORTRAIT_3_4, VideoAspectRatio.fromRaw("3:4"))
+        assertEquals(VideoAspectRatio.PORTRAIT_3_4, VideoAspectRatio.fromRaw("3x4"))
+        assertEquals(1080, VideoAspectRatio.PORTRAIT_3_4.width)
+        assertEquals(1440, VideoAspectRatio.PORTRAIT_3_4.height)
+
+        val batchWithPortrait34 = listOf(
+            RenderBatchItem(
+                topic = "Portretong Kwento 3:4",
+                style = AnimationStyle.ATMOSPHERIC_2D_STORY,
+                durationSec = 25,
+                voiceIdOverride = ratVoice,
+                productionMode = ProductionMode.FULL_AI_STORY,
+                importedClipUris = emptyList(),
+                scriptSourceModeOverride = ScriptSourceMode.DIRECT_SCRIPT,
+                directScriptOverride = htmlWithJsStoryboard,
+                voiceIdCatOverride = catVoice,
+                aspectRatio = VideoAspectRatio.PORTRAIT_3_4
+            )
+        )
+        val decoded34 = VideoGenerationService.deserializeBatchItemsFromJson(
+            VideoGenerationService.serializeBatchItemsToJson(batchWithPortrait34)
+        )
+        assertEquals(VideoAspectRatio.PORTRAIT_3_4, decoded34[0].aspectRatio)
+        assertEquals(1080, decoded34[0].aspectRatio.width)
+        assertEquals(1440, decoded34[0].aspectRatio.height)
+
+        val fit34Long = KaraokeCaptionRenderer.fitCaptionLayout(
+            words = longTagalogPhrase,
+            canvasWidthPx = 1080f,
+            canvasHeightPx = 1440f
+        )
+        assertTrue(fit34Long.lines.size <= 2)
+        assertTrue(fit34Long.maxLineWidthPx <= 1080f * 0.86f + 0.5f)
+
+        val portrait34Html = UserMediaPreviewBuilder.buildHtmlDocument(
+            scenes = timelineScenes,
+            aspectRatio = VideoAspectRatio.PORTRAIT_3_4
+        )
+        assertTrue(portrait34Html.contains("width=\"1080\" height=\"1440\""))
+        assertTrue(portrait34Html.contains("isThreeByFour"))
+
+        val fallbackPlan34 = RenderHealthUtils.buildVideoEncoderAttemptPlan(
+            requestedWidth = 1080,
+            requestedHeight = 1440,
+            requestedBitrate = 9_000_000
+        )
+        assertEquals(720, fallbackPlan34.last().width)
+        assertEquals(960, fallbackPlan34.last().height)
     }
 
     @Test

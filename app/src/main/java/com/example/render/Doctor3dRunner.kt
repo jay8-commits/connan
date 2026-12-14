@@ -251,6 +251,7 @@ object Doctor3dRunner {
         val (probeW, probeH) = when (aspectRatio) {
             VideoAspectRatio.LANDSCAPE_16_9 -> 480 to 270
             VideoAspectRatio.CLASSIC_4_3 -> 360 to 270
+            VideoAspectRatio.PORTRAIT_3_4 -> 270 to 360
             VideoAspectRatio.PORTRAIT_9_16 -> 270 to 480
         }
         val totalEstDurationSec = sceneDurationsSec.sum().coerceAtLeast(1.0)

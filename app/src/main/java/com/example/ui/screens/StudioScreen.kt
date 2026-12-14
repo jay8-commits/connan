@@ -478,76 +478,73 @@ fun StudioScreen(
                             }
                         }
 
-                        // Aspect Ratio Switcher (9:16 Vertical, 16:9 Widescreen, 4:3 Classic)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Aspect Ratio Switcher (9:16, 16:9, 4:3, 3:4)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Video Aspect Ratio",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                VideoAspectRatio.entries.forEach { ratioOption ->
-                                    val selected = aspectRatio == ratioOption
-                                    val accent = when (ratioOption) {
-                                        VideoAspectRatio.PORTRAIT_9_16 -> ForgeGold
-                                        VideoAspectRatio.LANDSCAPE_16_9 -> ForgeCyan
-                                        VideoAspectRatio.CLASSIC_4_3 -> ForgeMint
-                                    }
-                                    val tag = when (ratioOption) {
-                                        VideoAspectRatio.PORTRAIT_9_16 -> "aspect_ratio_9_16"
-                                        VideoAspectRatio.LANDSCAPE_16_9 -> "aspect_ratio_16_9"
-                                        VideoAspectRatio.CLASSIC_4_3 -> "aspect_ratio_4_3"
-                                    }
-                                    val subtitleRole = when (ratioOption) {
-                                        VideoAspectRatio.PORTRAIT_9_16 -> "Shorts"
-                                        VideoAspectRatio.LANDSCAPE_16_9 -> "Widescreen"
-                                        VideoAspectRatio.CLASSIC_4_3 -> "Classic"
-                                    }
-                                    Surface(
-                                        onClick = { viewModel.selectAspectRatio(ratioOption) },
-                                        color = if (selected) accent.copy(alpha = 0.14f) else StudioSurfaceElevated,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(
-                                            width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) accent.copy(alpha = 0.85f) else StudioOutlineSpecular.copy(alpha = 0.6f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 56.dp)
-                                            .testTag(tag)
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
+                            VideoAspectRatio.entries.chunked(2).forEach { rowOptions ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowOptions.forEach { ratioOption ->
+                                        val selected = aspectRatio == ratioOption
+                                        val accent = when (ratioOption) {
+                                            VideoAspectRatio.PORTRAIT_9_16 -> ForgeGold
+                                            VideoAspectRatio.LANDSCAPE_16_9 -> ForgeCyan
+                                            VideoAspectRatio.CLASSIC_4_3 -> ForgeMint
+                                            VideoAspectRatio.PORTRAIT_3_4 -> ForgeCoral
+                                        }
+                                        val tag = when (ratioOption) {
+                                            VideoAspectRatio.PORTRAIT_9_16 -> "aspect_ratio_9_16"
+                                            VideoAspectRatio.LANDSCAPE_16_9 -> "aspect_ratio_16_9"
+                                            VideoAspectRatio.CLASSIC_4_3 -> "aspect_ratio_4_3"
+                                            VideoAspectRatio.PORTRAIT_3_4 -> "aspect_ratio_3_4"
+                                        }
+                                        val subtitleRole = when (ratioOption) {
+                                            VideoAspectRatio.PORTRAIT_9_16 -> "Shorts / Reels"
+                                            VideoAspectRatio.LANDSCAPE_16_9 -> "Widescreen"
+                                            VideoAspectRatio.CLASSIC_4_3 -> "Classic"
+                                            VideoAspectRatio.PORTRAIT_3_4 -> "Portrait"
+                                        }
+                                        Surface(
+                                            onClick = { viewModel.selectAspectRatio(ratioOption) },
+                                            color = if (selected) accent.copy(alpha = 0.14f) else StudioSurfaceElevated,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) accent.copy(alpha = 0.85f) else StudioOutlineSpecular.copy(alpha = 0.6f)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 56.dp)
+                                                .testTag(tag)
                                         ) {
-                                            Text(
-                                                text = ratioOption.ratioKey,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            Text(
-                                                text = subtitleRole,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (selected) accent.copy(alpha = 0.95f) else TextSecondary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${ratioOption.width}x${ratioOption.height}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextSecondary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text(
+                                                    text = "${ratioOption.ratioKey} • $subtitleRole",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${ratioOption.width}x${ratioOption.height}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) accent.copy(alpha = 0.9f) else TextSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }

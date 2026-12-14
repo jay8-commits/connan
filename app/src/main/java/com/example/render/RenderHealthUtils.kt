@@ -129,9 +129,11 @@ object RenderHealthUtils {
         requestedSizeSupported: Boolean = true
     ): List<VideoProfileAttempt> {
         val isFourByThree = requestedWidth * 3 == requestedHeight * 4
+        val isThreeByFour = requestedWidth * 4 == requestedHeight * 3
         val isLandscape = requestedWidth > requestedHeight
         val (fallbackW, fallbackH) = when {
             isFourByThree -> 960 to 720
+            isThreeByFour -> 720 to 960
             isLandscape -> 1280 to 720
             else -> 720 to 1280
         }

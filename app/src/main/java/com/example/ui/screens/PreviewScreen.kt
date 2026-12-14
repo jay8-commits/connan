@@ -475,7 +475,7 @@ fun PreviewScreen(
 
             val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
             val resolvedRatio = VideoAspectRatio.fromRaw(previewPlan.aspectRatioKey)
-            val isLandscapePreview = resolvedRatio != VideoAspectRatio.PORTRAIT_9_16
+            val isLandscapePreview = resolvedRatio.width > resolvedRatio.height
 
             // Header bar with real vs estimated badge
             Row(
@@ -524,7 +524,7 @@ fun PreviewScreen(
                 }
             }
 
-            // Dynamic Preview Stage: 16:9 and 4:3 fill width cleanly; 9:16 fits within 360.dp height centered
+            // Dynamic Preview Stage: 16:9 and 4:3 fill width cleanly; portrait 9:16 and 3:4 fit within 360.dp height centered
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
@@ -533,6 +533,9 @@ fun PreviewScreen(
                     VideoAspectRatio.PORTRAIT_9_16 -> Modifier
                         .heightIn(max = 360.dp)
                         .aspectRatio(9f / 16f)
+                    VideoAspectRatio.PORTRAIT_3_4 -> Modifier
+                        .heightIn(max = 360.dp)
+                        .aspectRatio(3f / 4f)
                     VideoAspectRatio.CLASSIC_4_3 -> Modifier
                         .fillMaxWidth()
                         .aspectRatio(4f / 3f)
@@ -1172,12 +1175,14 @@ internal object PreviewViewportScaler {
     fun targetWidth(ratioKey: String): Float = when (VideoAspectRatio.fromRaw(ratioKey)) {
         VideoAspectRatio.LANDSCAPE_16_9 -> 1920f
         VideoAspectRatio.CLASSIC_4_3 -> 1440f
+        VideoAspectRatio.PORTRAIT_3_4,
         VideoAspectRatio.PORTRAIT_9_16 -> 1080f
     }
 
     fun targetHeight(ratioKey: String): Float = when (VideoAspectRatio.fromRaw(ratioKey)) {
         VideoAspectRatio.LANDSCAPE_16_9,
         VideoAspectRatio.CLASSIC_4_3 -> 1080f
+        VideoAspectRatio.PORTRAIT_3_4 -> 1440f
         VideoAspectRatio.PORTRAIT_9_16 -> 1920f
     }
 
