@@ -153,9 +153,11 @@ $normalizedSvg
       try { rootSvg.pauseAnimations(); } catch (e) {}
     }
     window.setAspectRatio = function(ratio) {
-      var isWide = String(ratio || '').indexOf('16:9') >= 0;
-      var w = isWide ? 1920 : 1080;
-      var h = isWide ? 1080 : 1920;
+      var r = String(ratio || '');
+      var isWide = r.indexOf('16:9') >= 0;
+      var isFourByThree = r.indexOf('4:3') >= 0;
+      var w = isWide ? 1920 : (isFourByThree ? 1440 : 1080);
+      var h = (isWide || isFourByThree) ? 1080 : 1920;
       var vp = document.getElementById('vp-meta');
       if (vp) vp.setAttribute('content', 'width=' + w + ',height=' + h + ',initial-scale=1.0,user-scalable=no');
       if (rootSvg) {

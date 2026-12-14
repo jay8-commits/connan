@@ -157,8 +157,9 @@ object UserMediaPreviewBuilder {
   window.setAspectRatio = function(ratio) {
     currentRatio = String(ratio || '9:16');
     var isWide = currentRatio.indexOf('16:9') >= 0;
-    var w = isWide ? 1920 : 1080;
-    var h = isWide ? 1080 : 1920;
+    var isFourByThree = currentRatio.indexOf('4:3') >= 0;
+    var w = isWide ? 1920 : (isFourByThree ? 1440 : 1080);
+    var h = (isWide || isFourByThree) ? 1080 : 1920;
     canvas.width = w;
     canvas.height = h;
     var vp = document.getElementById('vp-meta');

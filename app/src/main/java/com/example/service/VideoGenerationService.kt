@@ -1597,8 +1597,11 @@ class VideoGenerationService : Service() {
                 } else {
                     null
                 }
-                val thumbW = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 640 else 360
-                val thumbH = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 360 else 640
+                val (thumbW, thumbH) = when (aspectRatio) {
+                    VideoAspectRatio.LANDSCAPE_16_9 -> 640 to 360
+                    VideoAspectRatio.CLASSIC_4_3 -> 480 to 360
+                    VideoAspectRatio.PORTRAIT_9_16 -> 360 to 640
+                }
                 publish(
                     PipelineStep.ART,
                     0.2f,

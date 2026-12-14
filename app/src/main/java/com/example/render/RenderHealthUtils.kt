@@ -128,9 +128,13 @@ object RenderHealthUtils {
         codecMaxBitrate: Int = Int.MAX_VALUE,
         requestedSizeSupported: Boolean = true
     ): List<VideoProfileAttempt> {
+        val isFourByThree = requestedWidth * 3 == requestedHeight * 4
         val isLandscape = requestedWidth > requestedHeight
-        val fallbackW = if (isLandscape) 1280 else 720
-        val fallbackH = if (isLandscape) 720 else 1280
+        val (fallbackW, fallbackH) = when {
+            isFourByThree -> 960 to 720
+            isLandscape -> 1280 to 720
+            else -> 720 to 1280
+        }
         val loweredBitrate = minOf(requestedBitrate / 2, 6_000_000).coerceAtLeast(2_500_000)
         val fallbackBitrate = minOf(4_000_000, codecMaxBitrate.coerceAtLeast(2_000_000))
 

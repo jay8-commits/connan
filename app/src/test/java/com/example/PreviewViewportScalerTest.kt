@@ -31,6 +31,15 @@ class PreviewViewportScalerTest {
 
         // Unmeasured container falls back cleanly to 1.0f
         assertEquals(1f, PreviewViewportScaler.computeFitScale(0, 540, 1920f, 1080f), 0.0001f)
+
+        // 4:3 Classic dimensions (1440x1080)
+        assertEquals(1440f, PreviewViewportScaler.targetWidth("4:3"), 0.001f)
+        assertEquals(1080f, PreviewViewportScaler.targetHeight("4:3"), 0.001f)
+        assertEquals(
+            0.5f,
+            PreviewViewportScaler.computeFitScale(containerW = 720, containerH = 540, targetW = 1440f, targetH = 1080f),
+            0.0001f
+        )
     }
 
     @Test
@@ -60,5 +69,16 @@ class PreviewViewportScalerTest {
         assertTrue(script9x16.contains("window.setAspectRatio('9:16')"))
         assertTrue(script9x16.contains("1080"))
         assertTrue(script9x16.contains("1920"))
+
+        val script4x3 = PreviewViewportScaler.buildViewportScaleScript(
+            ratioKey = "4:3",
+            containerW = 1080,
+            containerH = 810,
+            density = 3.0f,
+            currentTimeSec = 0.75
+        )
+        assertTrue(script4x3.contains("window.setAspectRatio('4:3')"))
+        assertTrue(script4x3.contains("1440"))
+        assertTrue(script4x3.contains("1080"))
     }
 }

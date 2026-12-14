@@ -248,8 +248,11 @@ object Doctor3dRunner {
         safe3dTier: Safe3dTier,
         onStatus: ((String) -> Unit)? = null
     ): PreRender3dScanResult {
-        val probeW = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 480 else 270
-        val probeH = if (aspectRatio == VideoAspectRatio.LANDSCAPE_16_9) 270 else 480
+        val (probeW, probeH) = when (aspectRatio) {
+            VideoAspectRatio.LANDSCAPE_16_9 -> 480 to 270
+            VideoAspectRatio.CLASSIC_4_3 -> 360 to 270
+            VideoAspectRatio.PORTRAIT_9_16 -> 270 to 480
+        }
         val totalEstDurationSec = sceneDurationsSec.sum().coerceAtLeast(1.0)
         val sampleTimes = Safe3dSupport.computeSampleTimes(totalEstDurationSec, sampleCount = 12)
         val totalVideoFrames = ceil(totalEstDurationSec * DeterministicVideoExporter.VIDEO_FPS).toInt().coerceAtLeast(30)

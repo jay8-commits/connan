@@ -287,9 +287,8 @@ fun PreviewScreen(
     }
 
     fun applyPreviewViewportScale(wv: WebView, ratioKey: String) {
-        val isVertical9x16 = ratioKey != VideoAspectRatio.LANDSCAPE_16_9.ratioKey
         val script = PreviewViewportScaler.buildViewportScaleScript(
-            isVertical9x16 = isVertical9x16,
+            ratioKey = ratioKey,
             containerW = containerW,
             containerH = containerH,
             density = density,
@@ -475,8 +474,8 @@ fun PreviewScreen(
             }
 
             val activeScene = previewPlan.findSceneAtTime(currentTimeSec)
-            val isLandscapePreview = previewPlan.aspectRatioKey == VideoAspectRatio.LANDSCAPE_16_9.ratioKey
-            val isVertical9x16 = !isLandscapePreview
+            val resolvedRatio = VideoAspectRatio.fromRaw(previewPlan.aspectRatioKey)
+            val isLandscapePreview = resolvedRatio != VideoAspectRatio.PORTRAIT_9_16
 
             // Header bar with real vs estimated badge
             Row(
@@ -525,17 +524,19 @@ fun PreviewScreen(
                 }
             }
 
-            // Dynamic Preview Stage: 16:9 fills width cleanly; 9:16 fits within 360.dp height centered
+            // Dynamic Preview Stage: 16:9 and 4:3 fill width cleanly; 9:16 fits within 360.dp height centered
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                val containerAspectModifier = if (isVertical9x16) {
-                    Modifier
+                val containerAspectModifier = when (resolvedRatio) {
+                    VideoAspectRatio.PORTRAIT_9_16 -> Modifier
                         .heightIn(max = 360.dp)
                         .aspectRatio(9f / 16f)
-                } else {
-                    Modifier
+                    VideoAspectRatio.CLASSIC_4_3 -> Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 3f)
+                    VideoAspectRatio.LANDSCAPE_16_9 -> Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                 }
@@ -1168,9 +1169,23 @@ private fun PreviewBurnedCaptionOverlay(
 }
 
 internal object PreviewViewportScaler {
-    fun targetWidth(isVertical9x16: Boolean): Float = if (isVertical9x16) 1080f else 1920f
+    fun targetWidth(ratioKey: String): Float = when (VideoAspectRatio.fromRaw(ratioKey)) {
+        VideoAspectRatio.LANDSCAPE_16_9 -> 1920f
+        VideoAspectRatio.CLASSIC_4_3 -> 1440f
+        VideoAspectRatio.PORTRAIT_9_16 -> 1080f
+    }
 
-    fun targetHeight(isVertical9x16: Boolean): Float = if (isVertical9x16) 1920f else 1080f
+    fun targetHeight(ratioKey: String): Float = when (VideoAspectRatio.fromRaw(ratioKey)) {
+        VideoAspectRatio.LANDSCAPE_16_9,
+        VideoAspectRatio.CLASSIC_4_3 -> 1080f
+        VideoAspectRatio.PORTRAIT_9_16 -> 1920f
+    }
+
+    fun targetWidth(isVertical9x16: Boolean): Float =
+        targetWidth(if (isVertical9x16) VideoAspectRatio.PORTRAIT_9_16.ratioKey else VideoAspectRatio.LANDSCAPE_16_9.ratioKey)
+
+    fun targetHeight(isVertical9x16: Boolean): Float =
+        targetHeight(if (isVertical9x16) VideoAspectRatio.PORTRAIT_9_16.ratioKey else VideoAspectRatio.LANDSCAPE_16_9.ratioKey)
 
     fun computeFitScale(
         containerW: Int,
@@ -1188,12 +1203,27 @@ internal object PreviewViewportScaler {
         containerH: Int,
         density: Float,
         currentTimeSec: Double
+    ): String = buildViewportScaleScript(
+        ratioKey = if (isVertical9x16) VideoAspectRatio.PORTRAIT_9_16.ratioKey else VideoAspectRatio.LANDSCAPE_16_9.ratioKey,
+        containerW = containerW,
+        containerH = containerH,
+        density = density,
+        currentTimeSec = currentTimeSec
+    )
+
+    fun buildViewportScaleScript(
+        ratioKey: String,
+        containerW: Int,
+        containerH: Int,
+        density: Float,
+        currentTimeSec: Double
     ): String {
-        val targetW = targetWidth(isVertical9x16)
-        val targetH = targetHeight(isVertical9x16)
+        val resolved = VideoAspectRatio.fromRaw(ratioKey)
+        val targetW = resolved.width.toFloat()
+        val targetH = resolved.height.toFloat()
         val fitScale = computeFitScale(containerW, containerH, targetW, targetH)
         val safeDensity = density.coerceAtLeast(1f)
-        val ratioArg = if (isVertical9x16) "'9:16'" else "'16:9'"
+        val ratioArg = "'${resolved.ratioKey}'"
         val targetWInt = targetW.toInt()
         val targetHInt = targetH.toInt()
         val fitScaleStr = String.format(Locale.US, "%.6f", fitScale)

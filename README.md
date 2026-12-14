@@ -15,7 +15,7 @@ Every render runs inside `VideoGenerationService` (an Android Foreground Service
 - **Custom HTML5 / SVG / Three.js Storyboards (`<!DOCTYPE html>` / `<html>` / `<svg>`)**:
   - Reads embedded scene narration/timing metadata (`#episode-data`, `#storyboard-json`, `#storyboard-data`, `STORYBOARD_SCENES`, `storyboardScenes`, or `<meta name="toonforge-narration">`).
   - Supports `"media"` / `"mediaFile"` inside `STORYBOARD_SCENES` entries (feeding `window.TF_IMAGES` / `window.TF_VIDEOS`), direct `https://tf-assets.local/tf_media/<filename>` URLs intercepted by `MediaVaultRepository`, and `window.TF_MEDIA_FILES` / `window.drawTfMediaByName(ctx, "hero.jpg", x, y, w, h, mode)`.
-  - Steps custom animations deterministically frame-by-frame via `window.seekToTime(seconds)` and switches viewport framing via `window.setAspectRatio("9:16" | "16:9")`.
+  - Steps custom animations deterministically frame-by-frame via `window.seekToTime(seconds)` and switches viewport framing via `window.setAspectRatio("9:16" | "16:9" | "4:3")`.
 - **JSON Storyboards (`{"scenes": [...]}` or `[...]`)**:
   - Parsed and auto-repaired by `JsonSanitizer` (strips markdown fences, repairs truncated arrays, fills defaults).
   - Pulls any Media Vault asset by exact filename via `"media"`, `"media_file"`, `"mediaFile"`, `"image_file"`, `"imageFile"`, `"video_file"`, `"videoFile"`, or `"file"`, alongside `speaker`, `imageQuery` / `videoQuery`, `callout_banner`, `status_pill`, and custom `sfx` cue arrays.
@@ -68,7 +68,7 @@ No built-in cartoon templates or synthetic puppets are injected—your uploaded 
   - **3D Doctor** runs a hardware WebGL diagnostics suite (`assets/doctor_3d_test.html`) and selects **Tier 0 (Standard WebGL + PixelCopy)**, **Tier 1 (Safe WebGL1)**, or **Tier 2 (Compatibility Capture)**.
 
 ### 4. Deterministic 30fps Frame Capture, Encoding & Checkpoints (`DeterministicVideoExporter`)
-- Captures user videos/photos (`SceneCompositor`) or Custom HTML/SVG frames synchronously at **30fps** in **9:16 Vertical (`1080x1920`)** or **16:9 Widescreen (`1920x1080`)** at **Low (6 Mbps)**, **Standard (9 Mbps)**, or **High (12 Mbps)** bitrate.
+- Captures user videos/photos (`SceneCompositor`) or Custom HTML/SVG frames synchronously at **30fps** in **9:16 Vertical (`1080x1920`)**, **16:9 Widescreen (`1920x1080`)**, or **4:3 Classic (`1440x1080`)** at **Low (6 Mbps)**, **Standard (9 Mbps)**, or **High (12 Mbps)** bitrate.
 - Uses **EGL14 + MediaCodec H.264 + MediaMuxer** with optional **burned-in karaoke captions** (5 presets: *Classic Dark*, *Bold Cyan*, *No Pill Outline*, *Warm Paper*, *Neon Mint*) and `.srt` sidecar subtitle export.
 - **Checkpoint / Resume & Thermal Guard**: Commits segment checkpoints (`RenderCheckpointManager`) and monitors Android thermal throttling every ~100 frames (`ThermalGuardTracker`), pausing to cool if needed so long renders resume cleanly.
 
@@ -83,7 +83,7 @@ No built-in cartoon templates or synthetic puppets are injected—your uploaded 
 | Tab | What It Does |
 | :--- | :--- |
 | **Studio** | 3-step workspace (**01 Script** with Import HTML/SVG/JSON/TXT, 1-tap **Auto-Paste** from clipboard, and **Preview**; **02 Media & Audio** collapsible accordions for **Media Vault (By Filename)** bulk uploads with tap-to-copy filenames, optional **Per-Scene Override**, and BGM mode/import; **03 Export** aspect ratio, bitrate/captions, voice IDs, and custom character voice slots) + pinned floating **Generate Video** / **Queue** dock and live 5-step progress card. |
-| **Preview** | Interactive live WebView previewer displaying Media Vault script-pulled media, Per-Scene Overrides, or Custom HTML/SVG synced to estimated or checkpoint audio timings, play/pause toggle, timeline scrubber, active scene/caption indicator, and `9:16` / `16:9` fit-to-box scaling. |
+| **Preview** | Interactive live WebView previewer displaying Media Vault script-pulled media, Per-Scene Overrides, or Custom HTML/SVG synced to estimated or checkpoint audio timings, play/pause toggle, timeline scrubber, active scene/caption indicator, and `9:16` / `16:9` / `4:3` fit-to-box scaling. |
 | **Models** | Import and inspect `.glb` 3D assets (`tf_assets/`), check triangle/mesh/texture counts, and copy `tf-assets.local/tf_assets/...` URLs for custom HTML5 Three.js storyboards. |
 | **Videos** | Browse exported MP4s in `Movies/ToonForgeTagalog`, view cover thumbnails, play in-app with **Media3 ExoPlayer**, share, or delete. |
 | **Settings** | Switch TTS provider (*ElevenLabs*, *Edge Voice*, *Phone Voice*), manage rotating ElevenLabs API keys & check remaining character credits, enter optional **Pexels** and **Freesound** API keys, configure voice pitch/swooshes/pronunciation rules/dual-speaker names, run **3D Doctor**, and clear SFX/Image/Video caches. |

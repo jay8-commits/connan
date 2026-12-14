@@ -478,7 +478,7 @@ fun StudioScreen(
                             }
                         }
 
-                        // Aspect Ratio Switcher (9:16 Vertical vs 16:9 Widescreen)
+                        // Aspect Ratio Switcher (9:16 Vertical, 16:9 Widescreen, 4:3 Classic)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Video Aspect Ratio",
@@ -487,12 +487,25 @@ fun StudioScreen(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 VideoAspectRatio.entries.forEach { ratioOption ->
                                     val selected = aspectRatio == ratioOption
-                                    val accent = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) ForgeGold else ForgeCyan
-                                    val tag = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) "aspect_ratio_9_16" else "aspect_ratio_16_9"
+                                    val accent = when (ratioOption) {
+                                        VideoAspectRatio.PORTRAIT_9_16 -> ForgeGold
+                                        VideoAspectRatio.LANDSCAPE_16_9 -> ForgeCyan
+                                        VideoAspectRatio.CLASSIC_4_3 -> ForgeMint
+                                    }
+                                    val tag = when (ratioOption) {
+                                        VideoAspectRatio.PORTRAIT_9_16 -> "aspect_ratio_9_16"
+                                        VideoAspectRatio.LANDSCAPE_16_9 -> "aspect_ratio_16_9"
+                                        VideoAspectRatio.CLASSIC_4_3 -> "aspect_ratio_4_3"
+                                    }
+                                    val subtitleRole = when (ratioOption) {
+                                        VideoAspectRatio.PORTRAIT_9_16 -> "Shorts"
+                                        VideoAspectRatio.LANDSCAPE_16_9 -> "Widescreen"
+                                        VideoAspectRatio.CLASSIC_4_3 -> "Classic"
+                                    }
                                     Surface(
                                         onClick = { viewModel.selectAspectRatio(ratioOption) },
                                         color = if (selected) accent.copy(alpha = 0.14f) else StudioSurfaceElevated,
@@ -503,30 +516,36 @@ fun StudioScreen(
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 52.dp)
+                                            .heightIn(min = 56.dp)
                                             .testTag(tag)
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Text(
-                                                text = ratioOption.shortLabel,
-                                                style = MaterialTheme.typography.titleSmall,
+                                                text = ratioOption.ratioKey,
+                                                style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
                                             Text(
-                                                text = if (ratioOption == VideoAspectRatio.PORTRAIT_9_16) {
-                                                    "1080x1920 • Shorts"
-                                                } else {
-                                                    "1920x1080 • YouTube"
-                                                },
+                                                text = subtitleRole,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) accent.copy(alpha = 0.9f) else TextSecondary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) accent.copy(alpha = 0.95f) else TextSecondary,
                                                 maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${ratioOption.width}x${ratioOption.height}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }

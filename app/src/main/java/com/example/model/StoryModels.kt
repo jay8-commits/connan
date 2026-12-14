@@ -169,11 +169,19 @@ enum class VideoAspectRatio(
         height = 1080,
         shortLabel = "16:9 Widescreen",
         label = "16:9 (1920x1080 — YouTube Widescreen)"
+    ),
+    CLASSIC_4_3(
+        ratioKey = "4:3",
+        width = 1440,
+        height = 1080,
+        shortLabel = "4:3 Classic",
+        label = "4:3 (1440x1080 — Classic)"
     );
 
     companion object {
         fun fromRaw(raw: String?): VideoAspectRatio {
             val clean = raw?.trim()?.uppercase() ?: return PORTRAIT_9_16
+            if (clean == "4X3") return CLASSIC_4_3
             return entries.firstOrNull {
                 it.name == clean || it.ratioKey.equals(clean, ignoreCase = true)
             } ?: PORTRAIT_9_16

@@ -61,6 +61,7 @@ import com.example.model.ElevenLabsKeyEntry
 import com.example.render.DeterministicVideoExporter
 import com.example.render.ExternalClipFrameSource
 import com.example.render.KaraokeCaptionRenderer
+import com.example.render.RenderHealthUtils
 import com.example.render.UserMediaPreviewBuilder
 import com.example.render.WebViewFrameRenderer
 import com.example.service.RenderBatchItem
@@ -1634,6 +1635,57 @@ class ToonForgeCoreTest {
 
         val wrappedSvg = DirectStoryboardParser.buildCustomHtmlDocumentIfNeeded("<svg viewBox=\"0 0 1080 1920\"></svg>")
         assertTrue(wrappedSvg.contains("window.setAspectRatio"))
+        assertTrue(wrappedSvg.contains("4:3"))
+
+        // 6. 4:3 Classic (1440x1080) parsing, batch serialization, captions, preview HTML, and 960x720 fallback
+        assertEquals(VideoAspectRatio.CLASSIC_4_3, VideoAspectRatio.fromRaw("4:3"))
+        assertEquals(VideoAspectRatio.CLASSIC_4_3, VideoAspectRatio.fromRaw("4x3"))
+        assertEquals(1440, VideoAspectRatio.CLASSIC_4_3.width)
+        assertEquals(1080, VideoAspectRatio.CLASSIC_4_3.height)
+
+        val batchWithClassic43 = listOf(
+            RenderBatchItem(
+                topic = "Klasikong Kwento 4:3",
+                style = AnimationStyle.ATMOSPHERIC_2D_STORY,
+                durationSec = 25,
+                voiceIdOverride = ratVoice,
+                productionMode = ProductionMode.FULL_AI_STORY,
+                importedClipUris = emptyList(),
+                scriptSourceModeOverride = ScriptSourceMode.DIRECT_SCRIPT,
+                directScriptOverride = htmlWithJsStoryboard,
+                voiceIdCatOverride = catVoice,
+                aspectRatio = VideoAspectRatio.CLASSIC_4_3
+            )
+        )
+        val decoded43 = VideoGenerationService.deserializeBatchItemsFromJson(
+            VideoGenerationService.serializeBatchItemsToJson(batchWithClassic43)
+        )
+        assertEquals(VideoAspectRatio.CLASSIC_4_3, decoded43[0].aspectRatio)
+        assertEquals(1440, decoded43[0].aspectRatio.width)
+        assertEquals(1080, decoded43[0].aspectRatio.height)
+
+        val fit43Long = KaraokeCaptionRenderer.fitCaptionLayout(
+            words = longTagalogPhrase,
+            canvasWidthPx = 1440f,
+            canvasHeightPx = 1080f
+        )
+        assertTrue(fit43Long.lines.size <= 2)
+        assertTrue(fit43Long.maxLineWidthPx <= 1440f * 0.86f + 0.5f)
+
+        val classicHtml = UserMediaPreviewBuilder.buildHtmlDocument(
+            scenes = timelineScenes,
+            aspectRatio = VideoAspectRatio.CLASSIC_4_3
+        )
+        assertTrue(classicHtml.contains("width=\"1440\" height=\"1080\""))
+        assertTrue(classicHtml.contains("isFourByThree"))
+
+        val fallbackPlan43 = RenderHealthUtils.buildVideoEncoderAttemptPlan(
+            requestedWidth = 1440,
+            requestedHeight = 1080,
+            requestedBitrate = 9_000_000
+        )
+        assertEquals(960, fallbackPlan43.last().width)
+        assertEquals(720, fallbackPlan43.last().height)
     }
 
     @Test
