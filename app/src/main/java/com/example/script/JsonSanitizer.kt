@@ -767,10 +767,13 @@ object JsonSanitizer {
             "imageFile",
             "video_file",
             "videoFile",
+            "video",
+            "image",
             "file"
         )
         for (key in candidateKeys) {
-            val raw = obj.optString(key, "").trim()
+            val rawVal = obj.opt(key) as? String ?: continue
+            val raw = rawVal.trim()
             if (raw.isNotEmpty() && !raw.equals("null", ignoreCase = true)) {
                 return raw
             }

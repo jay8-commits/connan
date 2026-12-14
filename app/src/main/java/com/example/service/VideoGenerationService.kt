@@ -1617,7 +1617,7 @@ class VideoGenerationService : Service() {
                 )
                 scenes.forEachIndexed { idx, scene ->
                     currentCoroutineContext().ensureActive()
-                    val sampleThumb = clipSource?.getFrameBitmap(idx, 100.0)?.let {
+                    val sampleThumb = clipSource?.getThumbnailBitmap(idx, 100.0)?.let {
                         Bitmap.createScaledBitmap(it, thumbW, thumbH, true)
                     }
                     val startMs = stitchedAudio.sceneStartMs[idx]

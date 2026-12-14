@@ -92,7 +92,11 @@ object UserMediaPreviewBuilder {
     }
   }
 
+  var lastRenderedSec = 0.0;
+
   function renderAt(tSec) {
+    lastRenderedSec = Number(tSec) || 0;
+    window.__tfLastSeekTimeSec = lastRenderedSec;
     var w = canvas.width;
     var h = canvas.height;
     ctx.fillStyle = '#07080B';
@@ -154,6 +158,15 @@ object UserMediaPreviewBuilder {
     }
   }
 
+  window.__tfOnVideoReady = function() {
+    renderAt(lastRenderedSec);
+  };
+  if (window.__tfImagesReadyPromise && typeof window.__tfImagesReadyPromise.then === 'function') {
+    window.__tfImagesReadyPromise.then(function() {
+      renderAt(lastRenderedSec);
+    });
+  }
+
   window.setAspectRatio = function(ratio) {
     currentRatio = String(ratio || '9:16');
     var isWide = currentRatio.indexOf('16:9') >= 0;
@@ -165,7 +178,7 @@ object UserMediaPreviewBuilder {
     canvas.height = h;
     var vp = document.getElementById('vp-meta');
     if (vp) vp.setAttribute('content', 'width=' + w + ',height=' + h + ',initial-scale=1.0,user-scalable=no');
-    renderAt(0);
+    renderAt(lastRenderedSec);
   };
 
   window.setSceneTimings = function(newDurations) {

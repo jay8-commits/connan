@@ -11,7 +11,9 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import java.io.Closeable
 import java.io.File
 import kotlin.math.max
@@ -34,6 +36,7 @@ class ExternalClipFrameSource(
     companion object {
         private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "m4v", "3gp")
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")
+        const val MAX_OPEN_VIDEO_DECODERS = 2
 
         fun <T> resolveSlotForSceneIndex(
             sceneIndex: Int,
@@ -86,11 +89,43 @@ class ExternalClipFrameSource(
         var sawOutputEos = false
     }
 
+    private class RetrieverVideoHolder(
+        val retriever: MediaMetadataRetriever,
+        val durationMs: Long,
+        var lastBucketMs: Long = -1L,
+        var lastBitmap: Bitmap? = null
+    )
+
     private val imageCache = mutableMapOf<String, Bitmap>()
-    private val videoDecoders = mutableMapOf<String, VideoClipDecoder>()
+    private val videoDecoders = LinkedHashMap<String, VideoClipDecoder>(4, 0.75f, true)
+    private val failedMediaCodecKeys = HashSet<String>()
+    private val retrieverCache = LinkedHashMap<String, RetrieverVideoHolder>(4, 0.75f, true)
     private val cropPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     fun hasClips(): Boolean = sceneClipUris.isNotEmpty() || clipUris.isNotEmpty()
+
+    /**
+     * Lightweight thumbnail probe (used during PipelineStep.ART) that reads a single frame
+     * via MediaMetadataRetriever for videos so hardware MediaCodec instances are never
+     * exhausted across many scenes before export starts.
+     */
+    fun getThumbnailBitmap(sceneIndex: Int, localTimeMs: Double = 100.0): Bitmap? {
+        val uri = resolveUriForSceneIndex(
+            sceneIndex = sceneIndex,
+            sceneIdsInOrder = sceneIdsInOrder,
+            sceneClipUris = sceneClipUris,
+            fallbackClipUris = clipUris,
+            cycleUnassignedScenes = cycleUnassignedScenes
+        ) ?: return null
+
+        val key = uri.toString()
+        if (!isVideoUri(uri)) {
+            return imageCache.getOrPut(key) {
+                decodeScaledCenterCropImage(uri) ?: return null
+            }
+        }
+        return decodeVideoFrameWithRetriever(uri, localTimeMs)
+    }
 
     fun getFrameBitmap(sceneIndex: Int, localTimeMs: Double): Bitmap? {
         val uri = resolveUriForSceneIndex(
@@ -108,13 +143,42 @@ class ExternalClipFrameSource(
             }
         }
 
-        val decoder = videoDecoders.getOrPut(key) {
-            createVideoDecoder(uri) ?: return imageCache.getOrPut(key) {
-                decodeScaledCenterCropImage(uri) ?: return null
+        if (key !in failedMediaCodecKeys) {
+            val decoder = videoDecoders[key] ?: run {
+                evictOldestDecodersIfNeeded()
+                createVideoDecoder(uri)?.also { videoDecoders[key] = it }
             }
+            if (decoder != null) {
+                val frame = decodeNextVideoFrame(decoder, localTimeMs)
+                if (frame != null) {
+                    return frame
+                }
+                // Release broken MediaCodec decoder and switch to MediaMetadataRetriever fallback
+                releaseDecoder(decoder)
+                videoDecoders.remove(key)
+            }
+            failedMediaCodecKeys.add(key)
         }
 
-        return decodeNextVideoFrame(decoder, localTimeMs)
+        return decodeVideoFrameWithRetriever(uri, localTimeMs)
+    }
+
+    private fun evictOldestDecodersIfNeeded() {
+        while (videoDecoders.size >= MAX_OPEN_VIDEO_DECODERS) {
+            val oldestKey = videoDecoders.keys.firstOrNull() ?: break
+            val oldest = videoDecoders.remove(oldestKey)
+            if (oldest != null) {
+                releaseDecoder(oldest)
+            }
+        }
+    }
+
+    private fun releaseDecoder(dec: VideoClipDecoder) {
+        runCatching { dec.codec.stop() }
+        runCatching { dec.codec.release() }
+        runCatching { dec.extractor.release() }
+        runCatching { dec.rawDecodeBitmap?.recycle() }
+        runCatching { dec.lastDecodedBitmap?.recycle() }
     }
 
     private fun isVideoUri(uri: Uri): Boolean {
@@ -242,8 +306,8 @@ class ExternalClipFrameSource(
         val rawTargetUs = (localTimeMs.coerceAtLeast(0.0) * 1000.0).toLong()
         val targetUs = rawTargetUs % durUs
 
-        // Loop smoothly back to 0 when clip finishes before scene duration
-        if (dec.lastDecodedPtsUs >= 0L && (targetUs + 120_000L < dec.lastDecodedPtsUs || dec.sawOutputEos && targetUs < dec.lastDecodedPtsUs)) {
+        // Loop smoothly back to 0 when clip finishes before scene duration (or restarts at 0)
+        if (dec.lastDecodedPtsUs >= 0L && (targetUs + 45_000L < dec.lastDecodedPtsUs || (dec.sawOutputEos && targetUs < dec.lastDecodedPtsUs))) {
             runCatching {
                 dec.extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 dec.codec.flush()
@@ -258,9 +322,10 @@ class ExternalClipFrameSource(
         }
 
         val info = MediaCodec.BufferInfo()
-        var iterations = 0
-        while (!dec.sawOutputEos && iterations < 120) {
-            iterations++
+        var totalSteps = 0
+        var noOutputSteps = 0
+        while (!dec.sawOutputEos && totalSteps < 1500 && noOutputSteps < 90) {
+            totalSteps++
             if (!dec.sawInputEos) {
                 val inIdx = dec.codec.dequeueInputBuffer(4_000)
                 if (inIdx >= 0) {
@@ -284,6 +349,7 @@ class ExternalClipFrameSource(
 
             val outIdx = dec.codec.dequeueOutputBuffer(info, 4_000)
             if (outIdx >= 0) {
+                noOutputSteps = 0
                 val pts = info.presentationTimeUs
                 val shouldConvert = info.size > 0 && (dec.lastDecodedBitmap == null || pts >= targetUs - 20_000L)
                 if (shouldConvert) {
@@ -304,15 +370,99 @@ class ExternalClipFrameSource(
                 if (dec.lastDecodedBitmap != null && pts >= targetUs) {
                     break
                 }
+            } else {
+                noOutputSteps++
             }
         }
         return dec.lastDecodedBitmap
     }
 
+    private fun decodeVideoFrameWithRetriever(uri: Uri, localTimeMs: Double): Bitmap? {
+        val key = uri.toString()
+        val holder = retrieverCache[key] ?: run {
+            while (retrieverCache.size >= MAX_OPEN_VIDEO_DECODERS) {
+                val oldKey = retrieverCache.keys.firstOrNull() ?: break
+                retrieverCache.remove(oldKey)?.let { old ->
+                    runCatching { old.retriever.release() }
+                    runCatching { old.lastBitmap?.recycle() }
+                }
+            }
+            val retriever = MediaMetadataRetriever()
+            val opened = runCatching {
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    retriever.setDataSource(uri.path!!)
+                } else {
+                    retriever.setDataSource(context, uri)
+                }
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching { retriever.release() }
+                return null
+            }
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(33L)
+                ?: 10_000L
+            RetrieverVideoHolder(retriever = retriever, durationMs = durationMs).also {
+                retrieverCache[key] = it
+            }
+        }
+
+        val durMs = holder.durationMs.coerceAtLeast(33L)
+        val targetMs = localTimeMs.coerceAtLeast(0.0).toLong() % durMs
+        // Quantize to ~33ms frame buckets so identical/nearby frame probes reuse decoded bitmap
+        val bucketMs = (targetMs / 33L) * 33L
+        if (holder.lastBitmap != null && holder.lastBucketMs == bucketMs && !holder.lastBitmap!!.isRecycled) {
+            return holder.lastBitmap
+        }
+        val targetUs = targetMs * 1000L
+        var raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching {
+                holder.retriever.getScaledFrameAtTime(
+                    targetUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                    targetWidth,
+                    targetHeight
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (raw == null) {
+            raw = runCatching {
+                holder.retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
+            }.getOrNull()
+        }
+        if (raw == null) {
+            raw = runCatching {
+                holder.retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }.getOrNull()
+        }
+        if (raw == null) {
+            return holder.lastBitmap?.takeIf { !it.isRecycled }
+        }
+        return try {
+            val cropped = scaleCenterCrop(raw, targetWidth, targetHeight, rotationDeg = 0)
+            if (cropped !== raw && !raw.isRecycled) raw.recycle()
+            val prev = holder.lastBitmap
+            if (prev != null && prev !== cropped && !prev.isRecycled) {
+                prev.recycle()
+            }
+            holder.lastBitmap = cropped
+            holder.lastBucketMs = bucketMs
+            cropped
+        } catch (_: Throwable) {
+            runCatching { if (!raw.isRecycled) raw.recycle() }
+            holder.lastBitmap?.takeIf { !it.isRecycled }
+        }
+    }
+
     private fun updateDecoderBitmapFromImage(dec: VideoClipDecoder, image: android.media.Image) {
         val w = image.width
         val h = image.height
-        if (w <= 0 || h <= 0) return
+        if (w <= 0 || h <= 0 || image.planes.size < 3) return
 
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
@@ -324,8 +474,10 @@ class ExternalClipFrameSource(
 
         val yRowStride = yPlane.rowStride
         val yPixStride = yPlane.pixelStride
-        val uvRowStride = uPlane.rowStride
-        val uvPixStride = uPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixStride = vPlane.pixelStride
 
         val pixelCount = w * h
         val argb = dec.argbBuffer?.takeIf { it.size == pixelCount } ?: IntArray(pixelCount).also {
@@ -334,12 +486,13 @@ class ExternalClipFrameSource(
 
         for (y in 0 until h) {
             val yRowBase = y * yRowStride
-            val uvRowBase = (y ushr 1) * uvRowStride
+            val uRowBase = (y ushr 1) * uRowStride
+            val vRowBase = (y ushr 1) * vRowStride
             for (x in 0 until w) {
+                val chromaX = x ushr 1
                 val yVal = (yBuf.get(yRowBase + x * yPixStride).toInt() and 0xFF)
-                val uvOffset = uvRowBase + (x ushr 1) * uvPixStride
-                val uVal = (uBuf.get(uvOffset).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(uvOffset).toInt() and 0xFF) - 128
+                val uVal = (uBuf.get(uRowBase + chromaX * uPixStride).toInt() and 0xFF) - 128
+                val vVal = (vBuf.get(vRowBase + chromaX * vPixStride).toInt() and 0xFF) - 128
 
                 val y1192 = 1192 * max(0, yVal - 16)
                 var r = (y1192 + 1634 * vVal) shr 10
@@ -392,13 +545,12 @@ class ExternalClipFrameSource(
             runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }
         imageCache.clear()
-        videoDecoders.values.forEach { dec ->
-            runCatching { dec.codec.stop() }
-            runCatching { dec.codec.release() }
-            runCatching { dec.extractor.release() }
-            runCatching { dec.rawDecodeBitmap?.recycle() }
-            runCatching { dec.lastDecodedBitmap?.recycle() }
-        }
+        videoDecoders.values.forEach { releaseDecoder(it) }
         videoDecoders.clear()
+        retrieverCache.values.forEach { holder ->
+            runCatching { holder.retriever.release() }
+            runCatching { holder.lastBitmap?.recycle() }
+        }
+        retrieverCache.clear()
     }
 }

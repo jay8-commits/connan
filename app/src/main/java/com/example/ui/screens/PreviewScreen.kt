@@ -195,6 +195,9 @@ fun PreviewScreen(
         )
     }
 
+    val vaultSig = remember(mediaVaultEntries) {
+        mediaVaultEntries.joinToString(",") { "${it.fileName}:${it.modifiedAtMs}:${it.fileSizeBytes}" }.hashCode()
+    }
     val attachedSceneImageUris = resolvedMediaBindings.sceneImageUris
     val previewImageRequests = remember(scriptContentHash, attachedSceneImageUris) {
         val parsed = scriptMediaParsed ?: return@remember emptyList()
@@ -204,7 +207,7 @@ fun PreviewScreen(
             attachedSceneImages = attachedSceneImageUris
         )
     }
-    val imageRequestKey = remember(scriptContentHash, attachedSceneImageUris, previewImageRequests, settings.effectivePexelsApiKey) {
+    val imageRequestKey = remember(scriptContentHash, attachedSceneImageUris, previewImageRequests, settings.effectivePexelsApiKey, vaultSig) {
         if (previewImageRequests.isEmpty()) {
             ""
         } else {
@@ -212,7 +215,7 @@ fun PreviewScreen(
                 .sortedBy { it.key }
                 .joinToString(",") { "${it.key}=${it.value}" }
                 .hashCode()
-            "${scriptContentHash}|${attachedImgSig}|${settings.effectivePexelsApiKey.hashCode()}"
+            "${scriptContentHash}|${attachedImgSig}|${settings.effectivePexelsApiKey.hashCode()}|$vaultSig"
         }
     }
     var resolvedSceneImages by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
@@ -245,11 +248,11 @@ fun PreviewScreen(
             attachedSceneUris = attachedSceneVideoUris
         )
     }
-    val videoRequestKey = remember(scriptContentHash, attachedSceneVideoUris, previewVideoRequests, settings.effectivePexelsApiKey) {
+    val videoRequestKey = remember(scriptContentHash, attachedSceneVideoUris, previewVideoRequests, settings.effectivePexelsApiKey, vaultSig) {
         if (previewVideoRequests.isEmpty()) {
             ""
         } else {
-            "${scriptContentHash}|${attachedSceneVideoUris.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }.hashCode()}|${settings.effectivePexelsApiKey.hashCode()}"
+            "${scriptContentHash}|${attachedSceneVideoUris.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }.hashCode()}|${settings.effectivePexelsApiKey.hashCode()}|$vaultSig"
         }
     }
     var resolvedSceneVideos by remember { mutableStateOf<Map<Int, SceneVideoClipManifest>>(emptyMap()) }
@@ -425,9 +428,10 @@ fun PreviewScreen(
         val sid = activePreviewSceneNumber ?: return@LaunchedEffect
         if (!pageLoaded) return@LaunchedEffect
         if (resolvedSceneVideos.containsKey(sid)) {
+            val tStr = String.format(Locale.US, "%.3f", currentTimeSec.coerceAtLeast(0.0))
             evaluateHookScript(
                 wv,
-                "if(typeof window.__tfPreloadSceneVideo==='function'){window.__tfPreloadSceneVideo($sid);}"
+                "if(typeof window.__tfPreloadSceneVideo==='function'){window.__tfPreloadSceneVideo($sid).then(function(){if(typeof window.seekToTime==='function'){var target=typeof window.__tfLastSeekTimeSec==='number'?window.__tfLastSeekTimeSec:$tStr;window.seekToTime(target);}});}"
             )
         }
     }
@@ -436,7 +440,11 @@ fun PreviewScreen(
     LaunchedEffect(pageLoaded, currentTimeSec) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!pageLoaded) return@LaunchedEffect
-        evaluateHookScript(wv, WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec))
+        val tStr = String.format(Locale.US, "%.2f", currentTimeSec.coerceAtLeast(0.0))
+        evaluateHookScript(
+            wv,
+            "window.__tfLastSeekTimeSec=$tStr;${WebViewFrameRenderer.buildSeekToTimeScript(currentTimeSec)}"
+        )
     }
 
     DisposableEffect(webViewReloadNonce) {
@@ -556,9 +564,6 @@ fun PreviewScreen(
                         .testTag("preview_webview_container")
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        val vaultSig = remember(mediaVaultEntries) {
-                            mediaVaultEntries.joinToString(",") { "${it.fileName}:${it.modifiedAtMs}" }.hashCode()
-                        }
                         key(webViewReloadNonce) {
                             AndroidView(
                                 factory = { ctx ->

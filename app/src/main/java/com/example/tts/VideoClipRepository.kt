@@ -95,6 +95,7 @@ class VideoClipRepository(
         const val MAX_DURATION_SEC = 10
         const val MAX_FRAMES = EXTRACTION_FPS * MAX_DURATION_SEC // 120 frames max
         const val MAX_VIDEO_DOWNLOAD_BYTES = 50L * 1024L * 1024L
+        const val MAX_LOCAL_VIDEO_COPY_BYTES = 512L * 1024L * 1024L
         const val MIN_VALID_FRAME_BYTES = 256L
         const val USER_AGENT = "ToonForge/1.0"
         const val PEXELS_VIDEOS_SEARCH_ENDPOINT = "https://api.pexels.com/videos/search"
@@ -452,9 +453,11 @@ class VideoClipRepository(
                 } else {
                     1000L
                 }
-                val targetFrameCount = ((extractDurationMs / 1000.0) * EXTRACTION_FPS)
+                val rawTargetFrameCount = ((extractDurationMs / 1000.0) * EXTRACTION_FPS)
                     .toInt()
                     .coerceIn(1, MAX_FRAMES)
+                val targetFrameCount = rawTargetFrameCount.coerceAtLeast(MIN_EXTRACTED_FRAMES)
+                val clipDurationUs = (durationMs.takeIf { it > 0L } ?: 1000L) * 1000L
 
                 val targetBitmap = Bitmap.createBitmap(TARGET_WIDTH, TARGET_HEIGHT, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(targetBitmap)
@@ -463,7 +466,12 @@ class VideoClipRepository(
                 var count = 0
                 try {
                     for (i in 0 until targetFrameCount) {
-                        val timeUs = (i.toLong() * 1_000_000L) / EXTRACTION_FPS.toLong()
+                        val rawTimeUs = (i.toLong() * 1_000_000L) / EXTRACTION_FPS.toLong()
+                        val timeUs = if (durationMs in 1L until 1000L) {
+                            rawTimeUs % clipDurationUs.coerceAtLeast(1L)
+                        } else {
+                            rawTimeUs
+                        }
                         var srcBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                             runCatching {
                                 retriever.getScaledFrameAtTime(
@@ -906,8 +914,8 @@ class VideoClipRepository(
                         val read = input.read(buf)
                         if (read <= 0) break
                         total += read
-                        if (total > MAX_VIDEO_DOWNLOAD_BYTES) {
-                            error("Attached video clip exceeds 50 MB limit")
+                        if (total > MAX_LOCAL_VIDEO_COPY_BYTES) {
+                            error("Attached video clip exceeds 512 MB limit")
                         }
                         out.write(buf, 0, read)
                     }

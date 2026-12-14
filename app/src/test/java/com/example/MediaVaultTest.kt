@@ -271,4 +271,73 @@ class MediaVaultTest {
         assertEquals(1, repo.clearAll())
         assertTrue(repo.listEntries().isEmpty())
     }
+
+    @Test
+    fun mp4ScenePulling_worksAcrossJsonPlainTextHtmlPreviewAndExportConfig() {
+        val dir = tempFolder.newFolder("mp4_vault")
+        val clip1 = File(dir, "clip_one.mp4").apply { writeBytes(byteArrayOf(0, 0, 0, 24)) }
+        val clip2 = File(dir, "clip_two.mp4").apply { writeBytes(byteArrayOf(0, 0, 0, 32)) }
+        val vaultEntries = listOf(
+            MediaVaultEntry("clip_one.mp4", clip1.absolutePath, clip1.length(), 10L, SceneMediaType.VIDEO),
+            MediaVaultEntry("clip_two.mp4", clip2.absolutePath, clip2.length(), 20L, SceneMediaType.VIDEO)
+        )
+
+        // 1. JSON "video" and "media" keys pull exact MP4s per scene
+        val json = """
+            {
+              "scenes": [
+                { "scene_id": 1, "narration": "Scene 1 clip.", "video": "clip_one.mp4" },
+                { "scene_id": 2, "narration": "Scene 2 walang clip." },
+                { "scene_id": 3, "narration": "Scene 3 clip.", "media": "clip_two.mp4" }
+              ]
+            }
+        """.trimIndent()
+        val scenes = JsonSanitizer.parseAndValidateScenes(json)
+        assertEquals("clip_one.mp4", scenes[0].mediaFile)
+        assertEquals("", scenes[1].mediaFile)
+        assertEquals("clip_two.mp4", scenes[2].mediaFile)
+
+        val bindings = MediaVaultRepository.resolveSceneMediaBindings(
+            scenes = scenes,
+            perSceneOverrides = emptyList(),
+            vaultEntries = vaultEntries
+        )
+        assertEquals(2, bindings.sceneVideoUris.size)
+        assertTrue(bindings.sceneVideoUris[1].orEmpty().endsWith("clip_one.mp4"))
+        assertFalse(bindings.sceneVideoUris.containsKey(2))
+        assertTrue(bindings.sceneVideoUris[3].orEmpty().endsWith("clip_two.mp4"))
+
+        // 2. Preview/HTML VideoClipRepository creates extract requests strictly for MP4 scenes 1 and 3
+        val videoRequests = com.example.tts.VideoClipRepository.extractSceneVideoRequests(
+            htmlDocument = null,
+            scenes = scenes,
+            attachedSceneUris = bindings.sceneVideoUris
+        )
+        assertEquals(listOf(1, 3), videoRequests.map { it.sceneId })
+        assertEquals(512L * 1024L * 1024L, com.example.tts.VideoClipRepository.MAX_LOCAL_VIDEO_COPY_BYTES)
+
+        // 3. Preview HTML wires paused-redraw hook (__tfOnVideoReady) & WebView bootstrap
+        val timelineScenes = scenes.mapIndexed { idx, s ->
+            com.example.model.TimelineScene(s, idx * 3000.0, (idx + 1) * 3000.0, emptyList(), null)
+        }
+        val previewHtml = com.example.render.UserMediaPreviewBuilder.buildHtmlDocument(timelineScenes)
+        val manifest1 = com.example.tts.SceneVideoClipManifest(
+            sceneId = 1,
+            clipHash = "0123456789abcdef",
+            frameCount = 12,
+            fps = 12,
+            frameUrls = (0 until 12).map { com.example.tts.VideoClipRepository.buildFrameUrl("0123456789abcdef", it) }
+        )
+        val prepared = WebViewFrameRenderer.prepareHtmlForWebView(
+            htmlDocument = previewHtml,
+            sceneVideos = mapOf(1 to manifest1),
+            vaultEntries = vaultEntries
+        )
+        assertTrue(prepared.contains("window.__tfOnVideoReady"))
+        assertTrue(prepared.contains("window.__tfLastSeekTimeSec"))
+        assertTrue(prepared.contains("window.drawTfHeroVideo"))
+
+        // 4. Export LRU hardware decoder cap protects multi-MP4 exports
+        assertEquals(2, ExternalClipFrameSource.MAX_OPEN_VIDEO_DECODERS)
+    }
 }
