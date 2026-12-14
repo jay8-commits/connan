@@ -1082,38 +1082,17 @@ private fun StudioTopHeader(aspectRatio: VideoAspectRatio) {
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "TWIS",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 21.sp,
-                                letterSpacing = 1.1.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = ForgeGold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Surface(
-                            color = Color.White.copy(alpha = 0.06f),
-                            shape = CircleShape,
-                            border = BorderStroke(0.75.dp, StudioOutlineSpecular)
-                        ) {
-                            Text(
-                                text = "by Jay Solis",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = TextSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .testTag("creator_credit_badge")
-                            )
-                        }
-                    }
+                    Text(
+                        text = "TWIS",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 21.sp,
+                            letterSpacing = 1.1.sp
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = ForgeGold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "${aspectRatio.width}x${aspectRatio.height} • 30fps Pro Engine",

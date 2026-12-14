@@ -1291,7 +1291,7 @@ fun SettingsScreen(
             )
 
             Text(
-                text = "TWIS • by Jay Solis",
+                text = "TWIS — Direct Script Video Studio",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
                 textAlign = TextAlign.Center,
