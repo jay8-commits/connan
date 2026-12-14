@@ -18,7 +18,7 @@ Every render runs inside `VideoGenerationService` (an Android Foreground Service
   - Steps custom animations deterministically frame-by-frame via `window.seekToTime(seconds)` and switches viewport framing via `window.setAspectRatio("9:16" | "16:9" | "4:3" | "3:4")`.
 - **JSON Storyboards (`{"scenes": [...]}` or `[...]`)**:
   - Parsed and auto-repaired by `JsonSanitizer` (strips markdown fences, repairs truncated arrays, fills defaults).
-  - Pulls any Media Vault asset by exact filename via `"media"`, `"media_file"`, `"mediaFile"`, `"image_file"`, `"imageFile"`, `"video_file"`, `"videoFile"`, or `"file"`, alongside `speaker`, `imageQuery` / `videoQuery`, `callout_banner`, `status_pill`, and custom `sfx` cue arrays.
+  - Pulls any Media Vault asset by exact filename via `"media"`, `"media_file"`, `"mediaFile"`, `"image_file"`, `"imageFile"`, `"video_file"`, `"videoFile"`, `"video"`, `"image"`, or `"file"`, alongside `speaker`, `imageQuery` / `videoQuery`, `callout_banner`, `status_pill`, and custom `sfx` cue arrays.
   ```json
   {
     "scenes": [
@@ -55,12 +55,13 @@ No built-in cartoon templates or synthetic puppets are injected—your uploaded 
 - **Media Vault (By Filename) (`MediaVaultRepository` + `StudioScreen`)**:
   - Uses Android's zero-permission **Photo Picker** (`PickMultipleVisualMedia`) with `ImageAndVideo` support to bulk-import unlimited videos and photos into `filesDir/tf_media/`.
   - **Exact Filename Preservation**: Keeps original filenames intact (including spaces, uppercase/lowercase, underscores, and extensions) and **never auto-assigns** uploads sequentially to Scene `1..N`.
-  - **Duplicate Overwrite & Cache Invalidation**: Uploading a new file with the same filename cleanly replaces the older stored file and invalidates cached decoded image/video derivatives (`ImageAssetRepository` / `VideoClipRepository`).
+  - **Duplicate Overwrite & Cache Invalidation**: Uploading a new file with the same filename cleanly replaces the older stored file, invalidates cached image/video frame extracts (`ImageAssetRepository` / `VideoClipRepository`), and triggers a fresh Preview reload.
   - **Tap-to-Copy Filenames**: Browse stored files with `PHOTO` / `VIDEO` badges, file sizes, 1-tap clipboard copy (`Icons.Rounded.ContentCopy`), individual delete, and clear vault actions.
   - **Strict Resolution Priority**: `Per-Scene Override (Optional)` > `Script Media Filename in Vault` > `Stock Query / Clean Obsidian Stage`. Scenes without a matching media reference stay cleanly on the Obsidian stage without stealing another scene's named asset.
-- **Per-Scene Override (Optional) (`ExternalClipFrameSource`, `SceneCompositor`, `UserMediaPreviewBuilder`)**:
-  - Pin a single video or photo directly onto a specific Scene `#` to override the script for that scene.
-  - Photos respect EXIF orientation tags and render with smooth ken-burns zoom motion on `#07080B` Obsidian backdrop; videos extract cached **12fps frame sequences** (`tf_vid/`) or decode frame-by-frame cleanly.
+- **MP4 Video & Photo Scene Playback (`ExternalClipFrameSource`, `VideoClipRepository`, `SceneCompositor`, `UserMediaPreviewBuilder`)**:
+  - Pin a single video or photo directly onto a specific Scene `#` via **Per-Scene Override**, or pull `.mp4` / photo files by exact filename from the **Media Vault**.
+  - **Photos**: Respect EXIF orientation tags and render with smooth ken-burns zoom motion on `#07080B` Obsidian backdrop.
+  - **Videos (`.mp4`)**: Live Preview extracts **12fps** frame caches (`tf_vid/`, including seamless looping for short `<1s` clips, up to **512 MB** per local clip, and automatic canvas redraw once paused frames finish decoding). Final Export decodes frame-by-frame via **MediaCodec** (with a **2-decoder LRU cap** to prevent multi-scene hardware decoder exhaustion) and falls back cleanly to **`MediaMetadataRetriever`** when needed.
 - **Optional Stock Images (`ImageAssetRepository`) & Stock Videos (`VideoClipRepository`)**:
   - When a scene references `imageQuery` / `videoQuery` and no local Media Vault file or override replaces it, TWIS can fetch documentary photos from **Wikimedia Commons** / **Pexels** (`tf_img/`) or lightweight **Pexels** clips (`tf_vid/`) when a Pexels API key is configured.
 - **3D `.glb` Models & Safe 3D Doctor (`GlbAssetRepository`, `Safe3dSupport`, `Doctor3dRunner`)**:
