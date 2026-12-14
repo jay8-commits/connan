@@ -1,198 +1,284 @@
 # TWIS — Direct Script Video Studio
 
-**TWIS** is an on-device Android **1080p @ 30fps** storytelling, documentary, and custom storyboard video studio built with **Kotlin**, **Jetpack Compose (Material 3)**, **Jetpack DataStore**, **OkHttp (with Cloudflare/Google DoH DNS fallback)**, **Media3 ExoPlayer**, and hardware-accelerated **EGL14 + MediaCodec H.264 + AAC MP4** export.
-
-TWIS runs **without any LLM API** and **without built-in cartoon or puppet animation templates**: you import your own **videos (`.mp4`)** and **photos (`.jpg` / `.png` / `.webp`)** into the **Media Vault** (stored by **exact filename**, with zero auto-numbering), reference those filenames inside your **script** (JSON, Plain Text, or Custom HTML5/SVG/Three.js), and TWIS handles multi-character voiceovers, 48 kHz stereo audio mastering, live previewing, deterministic frame capture, burned-in captions or `.srt` subtitles, and MP4 muxing directly on your phone.
+> **AI Quick-Brief:** Reading **only this `README.md`** gives you the full specification of **TWIS**—both **how to author scripts/HTML5/Three.js/JSON content** that works seamlessly in the app and **how the Android codebase, pipelines, and UI features work end-to-end**.
 
 ---
 
-## Quick Start (End-to-End Workflow)
+## 1. System Identity & Core Philosophy
 
-1. **Add Your Footage & Photos (Optional):** In **Studio → 02 Media & Audio**, bulk-pick `.mp4` clips and photos into the **Media Vault** (exact filenames preserved) and/or pin a clip directly to a scene via **Per-Scene Override**.
-2. **Write or Paste Your Script:** In **Studio → 01 Direct Script**, type, import (`.html`, `.svg`, `.json`, `.txt`), or tap **Auto-Paste** from your clipboard.
-3. **Choose Format, Voices & Audio:** In **Studio → 03 Export Format & Voices** (and **Settings**), pick your aspect ratio (`9:16`, `16:9`, `4:3`, or `3:4`), bitrate, caption options, BGM mode, voice provider, and character voice IDs.
-4. **Preview Live:** Tap **Preview** (or switch to the **Preview** tab) to scrub scenes, inspect pulled `.mp4` / photo / Three.js visuals, and verify caption styling in real time.
-5. **Render or Queue:** Tap **Generate Video** to render immediately inside a foreground service—or tap **Queue** to batch up to **5 videos** sequentially—then watch, share, or delete finished MP4s in the **Videos** tab.
+**TWIS** (`namespace = "com.example"`, `applicationId = "com.aistudio.toonforgetagalog.k8m3vx"`, `minSdk = 24`, `targetSdk = 36`) is an on-device Android **1080p @ 30fps** storytelling, documentary, and custom storyboard video studio built with **Kotlin**, **Jetpack Compose (Material 3)**, **Jetpack DataStore**, **OkHttp (with Cloudflare/Google DoH DNS fallback)**, **Media3 ExoPlayer**, **WebView**, and hardware-accelerated **EGL14 + MediaCodec H.264 + AAC MP4** export.
 
----
-
-## App Navigation (5 Tabs)
-
-| Tab | Purpose & Key Controls |
-| :--- | :--- |
-| **Studio** | 3-step workspace with quick jump pills (`01 Script`, `02 Media & Audio`, `03 Export`), **01 Direct Script** editor (Import File, 1-tap **Auto-Paste**, **Preview**, Clear), **02 Media & Audio** accordions (**Media Vault (By Filename)**, **Per-Scene Override**, **Background Music**), automatic **Static 3D HTML Check** card (when Three.js/WebGL is detected), **03 Export Format & Voices** (Aspect Ratio 2×2 grid, Bitrate, Burned-In Captions / `.SRT` toggle, 5 Caption Presets, Primary/Secondary Voices, **Extra Character Voices**), **Batch Queue** / **Resume Checkpoint** cards, pinned **Generate / Queue** action dock, live 5-step progress card, and 1-tap scrubbed **Diagnostic Log** copy. |
-| **Preview** | Interactive live stage synced to real generated audio timings (if a checkpoint exists) or estimated speech timings. Features Play/Pause, Restart, Previous/Next Scene, timeline scrubber, live active-scene info card, WYSIWYG burned-in caption overlay preview, WebView crash recovery (**Reload Preview**), async `.glb` wait handling, automatic paused redraw once `.mp4`/photo frames finish decoding, and exact aspect ratio fit-to-box scaling (`9:16`, `16:9`, `4:3`, `3:4`). |
-| **Models** | Import local `.glb` 3D assets (`OpenDocument`), store them in `tf_assets/`, inspect parsed binary stats (`GlbBinaryParser`: valid GLB header, meshes, materials, textures, animations, triangle estimates, >10 MB / >30k-triangle warnings, unsupported extension checks), copy `https://tf-assets.local/tf_assets/<name>.glb` URLs for Three.js HTML, or delete assets. |
-| **Videos** | Browse exported `.mp4` files saved in `Movies/ToonForgeTagalog` with cover thumbnails, duration badges, file sizes, timestamps, in-app **Media3 ExoPlayer** playback (adaptive aspect ratio dialog), Android Share sheet, Delete, and Refresh. |
-| **Settings** | Switch Voice Provider (*ElevenLabs*, *Edge Voice*, *Phone Voice*), manage rotating ElevenLabs API keys & remaining character credits, customize TTS Base URL / Model ID / Voice IDs / Narration Speed, run **3D Doctor** & choose **Safe 3D Mode**, edit **Secondary Speaker Map**, **Extra Character Voices**, and **Pronunciation Dictionary**, toggle **48 kHz Audio Mastering** niche presets / WSOLA pitch shift / scene swoosh / BGM source, configure optional **Freesound** & **Pexels** API keys, and view/clear **SFX**, **Image**, and **Video** caches. |
+### Core Rules (Important Invariants)
+- **Zero LLM APIs & Zero Built-In Cartoon Templates:** TWIS does **not** call LLMs to write scripts and does **not** inject synthetic cartoon/puppet characters. Your uploaded footage, photos, or custom HTML5/SVG/Three.js code are rendered directly.
+- **Exact-Filename Media Vault:** Uploaded `.mp4` videos and photos live in `filesDir/tf_media/` under their **exact original filenames** (preserving spaces, uppercase/lowercase, underscores, and extensions—never auto-renamed or auto-assigned sequentially to Scene `1..N`).
+- **One Voice Provider Per Video:** A render uses **one** selected TTS provider across all scenes (never silently mixed mid-video; if a provider fails, TWIS prompts the user to retry the whole video with an alternative provider).
+- **Zero Required Build-Time Keys:** All optional runtime API keys (ElevenLabs, Pexels, Freesound) are entered inside the **Settings** tab and stored locally in Jetpack DataStore. Edge Voice, Phone Voice, local videos/photos, Custom HTML/SVG/Three.js, BGM synthesis, SFX synthesis, and MP4 export work offline/keyless.
 
 ---
 
-## Script Formats & Media Pulling (`DirectStoryboardParser` & `JsonSanitizer`)
+## 2. Script Authoring Specification (For AI Script & Storyboard Generators)
 
-**Direct Storyboard** mode automatically detects whether your script is **HTML5/SVG/Three.js**, **JSON**, or **Plain Text**, binds exact Media Vault filenames (`mediaFile`), and strips media directives so filenames are never read aloud by TTS.
+`DirectStoryboardParser` auto-detects **Custom HTML5/SVG/Three.js**, **JSON**, or **Plain Text** pasted or imported into **Studio → 01 Direct Script**. It extracts scene narrations, speaker tags, SFX cues, and `mediaFile` bindings while automatically stripping media tags so filenames are **never spoken aloud** by TTS.
 
-### 1. JSON Storyboards (`{"scenes": [...]}` or `[...]`)
-Automatically repaired by `JsonSanitizer` (strips markdown code fences, fixes truncated arrays/braces, and fills sensible defaults for omitted fields).
-
-Supported per-scene keys include:
-- **Narration:** `tagalog_narration` or `narration` (required text per scene)
-- **Local Media Filename:** `media`, `media_file`, `mediaFile`, `image_file`, `imageFile`, `video_file`, `videoFile`, `video`, `image`, or `file`
-- **Speaker Routing:** `speaker` (e.g., `"narrator"`, `"secondary"`, or any custom character tag)
-- **Optional Stock Queries:** `imageQuery` / `videoQuery`
-- **Optional Overlays & Audio Cues:** `callout_banner`, `status_pill`, `sfx` (cue names/timings)
+### A. JSON Storyboard Schema
+`JsonSanitizer` strips markdown code fences (` ```json `), unwraps wrapper objects (`scenes`, `storyboard`, `script`, `items`, `data`), repairs truncated brackets/arrays, and fills defaults for omitted optional keys.
 
 ```json
 {
+  "title": "Episode Title",
   "scenes": [
-    { "scene_id": 1, "speaker": "narrator", "narration": "Panimulang eksena.", "media": "intro_clip.mp4" },
-    { "scene_id": 2, "speaker": "elder", "narration": "Pangalawang eksena.", "media": "hero shot.png" }
+    {
+      "scene_id": 1,
+      "speaker": "narrator",
+      "narration": "[tense] Madilim ang pasilyo nang biglang tumigil ang orasan.",
+      "media": "hallway_clip.mp4",
+      "sfx": ["SUB_BASS_IMPACT"]
+    },
+    {
+      "scene_id": 2,
+      "speaker": "elder",
+      "narration": "Huwag kang lilingon sa likuran mo.",
+      "media": "old_photo.jpg",
+      "callout_banner": "BABALA",
+      "sfx": ["DOOR_KNOCK_3X", "HEARTBEAT_THUMP"]
+    }
   ]
 }
 ```
 
-### 2. Plain Text Scripts
-Paragraphs are split cleanly into balanced scenes while extracting inline `[media: filename.ext]`, `@media(filename.ext)`, or `@media: filename.ext` tags without reading them aloud:
+#### Recognized JSON Scene Keys
+| Purpose | Accepted Keys |
+| :--- | :--- |
+| **Scene Number** | `scene_id` (1-indexed integer; auto-assigned sequentially if omitted) |
+| **Narration Text** | `tagalog_narration` or `narration` (required per scene) |
+| **Local Media Filename (Media Vault)** | `media`, `media_file`, `mediaFile`, `image_file`, `imageFile`, `video_file`, `videoFile`, `video`, `image`, or `file` |
+| **Speaker Routing** | `speaker` (`"narrator"`, `"secondary"`, default secondary aliases `cat` / `elder` / `lola` / `secondary`, or any custom tag defined in **Extra Character Voices**) |
+| **Optional Stock Fallback** | `imageQuery` / `image_query`, `imageSource` (`"auto"` \| `"wikimedia"` \| `"pexels"`), `videoQuery` / `video_query` |
+| **Optional Overlays & HUD** | `callout_banner`, `status_pill` (`NONE`, `GOAL`, `PROBLEM`, `FIX`, `SECRET`), `hud_widget` (`NONE`, `PROGRESS_GAUGE`, `WAVEFORM_GRAPH`, `ANIMATED_CHECKLIST`), `hud_label`, `hud_unit`, `hud_value_from`, `hud_value_to`, `checklist_items`, `topic_pill`, `pointer_callouts` |
+| **SFX Cues** | `sfx` (string or array of strings—built-in cues: `WHOOSH_CUT`, `POP_CALLOUT`, `DING_SUCCESS`, `BUZZ_ERROR`, `SUB_BASS_IMPACT`, `DOOR_KNOCK_3X`, `HEARTBEAT_THUMP`, `TENSION_RISER`, `ELECTRIC_HUM`; aliases like `KNOCK`, `HEARTBEAT`, `RISER`, `HUM`, `DARK_AMBIENCE`, `DOOR_SLAM`, `FLASHLIGHT_CLICK`, `GLASS_TAP` are also recognized) |
+
+### B. Plain Text Script Format
+Paragraphs are split cleanly into balanced scenes. Attach Media Vault files inline using any of these forms:
+- `[media: filename.ext]`
+- `@media(filename.ext)`
+- `@media: filename.ext`
 
 ```text
-[media: intro_clip.mp4] Panimulang eksena sa kwento.
+[media: intro_clip.mp4] Noong gabing iyon, walang nakapansin sa bukas na pinto.
 
-[media: hero shot.png] Pangalawang eksena na may eksaktong larawan.
+[media: evidence_01.png] Sa tabi ng mesa, may naiwang lumang liham.
 ```
 
-> **Note for ElevenLabs `eleven_v4`:** Inline delivery tags such as `[whispers]`, `[tense]`, `[excited]`, or `[pause]` are preserved for ElevenLabs v4 expressive speech synthesis and stripped automatically for caption timing and non-ElevenLabs providers.
+> **ElevenLabs `eleven_v4` Audio Tags:** Expressive delivery tags like `[whispers]`, `[tense]`, `[excited]`, or `[sighs]` are passed directly to ElevenLabs `eleven_v4` / `eleven_v4_turbo` and stripped cleanly from captions, `.srt` subtitles, Edge Voice, and Phone Voice.
 
-### 3. Custom HTML5 / SVG / Three.js Storyboards (`<!DOCTYPE html>`, `<html>`, or `<svg>`)
-- **Metadata Extraction:** Reads embedded scene narration/timing metadata from `#episode-data`, `#storyboard-json`, `#storyboard-data`, `STORYBOARD_SCENES`, `storyboardScenes`, or `<meta name="toonforge-narration">`. Standalone `<svg>` inputs are automatically wrapped in a full-bleed deterministic HTML host.
-- **Deterministic Timeline & Aspect Ratio Contract:**
-  - `window.seekToTime(seconds)` — called synchronously frame-by-frame during export and interactively in **Preview**.
-  - `window.setAspectRatio(ratio)` — receives `"9:16"`, `"16:9"`, `"4:3"`, or `"3:4"`.
-  - `window.setSceneTimings(timings)` — receives real measured audio timings when available.
-  - `window.__toonforgeReady` — wait flag respected before frame capture when loading async `.glb` models or heavy media.
-- **Media Pulling Inside HTML/Canvas:**
-  - Set `"media"` or `"mediaFile"` inside `STORYBOARD_SCENES` entries (populates `window.TF_IMAGES` and `window.TF_VIDEOS` + helpers `window.drawTfHeroImage(...)` and `window.drawTfHeroVideo(...)`).
-  - Reference any Media Vault file directly via `https://tf-assets.local/tf_media/<filename>` (served offline via `WebViewAssetLoader` / `MediaVaultRepository`).
-  - Use `window.TF_MEDIA_FILES` or `window.drawTfMediaByName(ctx, "hero.jpg", x, y, w, h, mode)` for canvas rendering of both photos and `.mp4` video frames.
+### C. Custom HTML5 / SVG / Three.js Storyboard Contract
+Inputs starting with `<!DOCTYPE html>`, `<html>`, or `<svg>` run inside a deterministic WebView renderer (`WebViewFrameRenderer`). Standalone `<svg>` inputs are auto-wrapped in an HTML host with `pauseAnimations()` + `setCurrentTime(t)`.
 
----
+#### 1. Embedded Narration & Scene Metadata (Required for TTS & Timing Sync)
+Expose scenes via any of:
+- `<script id="episode-data" type="application/json">...</script>` (also `#storyboard-json` or `#storyboard-data`)
+- A JS array variable named `STORYBOARD_SCENES = [...]` or `storyboardScenes = [...]`
+- `<meta name="toonforge-narration" content="..." />`
 
-## Media Vault, Per-Scene Override & Video/Photo Engine
+#### 2. Required / Supported Global JavaScript Hooks
+| Hook | How TWIS Calls It |
+| :--- | :--- |
+| `window.seekToTime(seconds)` | Called deterministically for **every frame** (`0.0, 1/30, 2/30...` during 30fps export and on scrub/playback in Preview). Never drive core storyboard state solely with free-running `requestAnimationFrame` or `Date.now()`—compute everything from `seconds`. |
+| `window.setAspectRatio(ratio)` | Called with `"9:16"` (`1080×1920`), `"16:9"` (`1920×1080`), `"4:3"` (`1440×1080`), or `"3:4"` (`1080×1440`). Resize your `<canvas>` / CSS layout accordingly. |
+| `window.setSceneTimings(durationsSec)` | Called with an array of real TTS-measured scene durations `[3.42, 4.18, ...]` in seconds so visuals lock tightly to speech. |
+| `window.__toonforgeReady` | Optional boolean. Set `window.__toonforgeReady = false;` before loading async `.glb` models, then `window.__toonforgeReady = true;` once ready (mandatory check when using `THREE.GLTFLoader`). |
 
-### Media Vault (By Filename) (`MediaVaultRepository`)
-- Uses Android's zero-permission **Photo Picker** (`PickMultipleVisualMedia` with `ImageAndVideo`) to import videos and photos into internal storage (`filesDir/tf_media/`), up to **512 MB** per file.
-- **Exact Filename Preservation:** Original names—including spaces, casing, underscores, and extensions—are kept intact. Uploads are **never auto-numbered** or auto-assigned to Scene `1..N`.
-- **Overwrite & Cache Invalidation:** Importing a file with the same filename overwrites the old copy, automatically clears stale decoded image/video caches (`ImageAssetRepository` / `VideoClipRepository`), and forces a fresh **Preview** reload.
-- **Vault Controls:** Each item displays a `PHOTO` or `VIDEO` badge, filename, file size, 1-tap **Copy Filename** button, individual Delete, and Clear All.
+#### 3. Media Vault & 3D Asset Injection APIs Inside HTML
+- **Scene-Bound Images (`STORYBOARD_SCENES[i].media` = photo):** Injected into `window.TF_IMAGES[sceneId]` and drawn via `window.drawTfHeroImage(ctx, sceneId, x, y, w, h, mode)` (`mode`: `""` / `"clean"`, `"noir"`, or `"dossier"`).
+- **Scene-Bound Videos (`STORYBOARD_SCENES[i].media` = `.mp4`):** Extracted to 12fps frame manifests in `window.TF_VIDEOS[sceneId]` (`{ fps, count, frames }`) and drawn via `window.drawTfHeroVideo(ctx, sceneId, localTimeSec, x, y, w, h, mode)` (`mode`: `"clean"`, `"noir"`, or `"cctv"` with REC scanline overlay).
+- **By-Name Vault Access (All Vault Photos & Videos):** `window.TF_MEDIA_FILES["filename.ext"]` returns the offline intercepted URL `https://tf-assets.local/tf_media/<filename>`. Photos can also be drawn with `window.drawTfMediaByName(ctx, "filename.ext", x, y, w, h, mode)`.
+- **3D `.glb` Models (Three.js):** Import `.glb` files in the **Models** tab (`tf_assets/`) and load via `https://tf-assets.local/tf_assets/<name>.glb` using `THREE.GLTFLoader` (do **not** use Draco compression / `DRACOLoader` or `THREE.SkeletonUtils`, which are not bundled offline).
 
-### Per-Scene Override (Optional)
-- In **Studio → 02 Media & Audio**, you can manually pin any `.mp4` video or photo directly to a specific `Scene #` using `PickVisualMedia(ImageAndVideo)`.
-- **Strict Resolution Priority Order:**
-  1. **Per-Scene Override** (`Scene #` manual attachment)
-  2. **Script Media Filename in Media Vault** (matched by exact filename, then case-insensitive fallback)
-  3. **Optional Stock Query** (`videoQuery` / `imageQuery`) **or Clean `#07080B` Obsidian Stage** (scenes without matching media never steal another scene's named Media Vault asset)
-
-### MP4 & Photo Playback (`UserMediaPreviewBuilder`, `ExternalClipFrameSource`, `SceneCompositor`)
-- **MP4 Video Clips:**
-  - **Live Preview:** Extracts a **12fps** frame cache in `tf_vid/` (supports looping short `<1s` clips, handles clips up to 512 MB, and automatically redraws a paused preview canvas once async image/video frame decoding completes).
-  - **Final Export:** Uses hardware-accelerated **`MediaCodec`** frame decoding with a **2-decoder LRU cache** (preventing hardware decoder exhaustion across multi-scene MP4 exports) and seamlessly falls back to **`MediaMetadataRetriever`** when needed.
-- **Photos (`.jpg` / `.png` / `.webp`):** Decoded with EXIF orientation awareness and rendered with smooth subtle Ken Burns motion over an Obsidian backdrop.
-- **Optional Stock Fallback (`ImageAssetRepository`, `VideoClipRepository`):**
-  - Photos can fall back to **Wikimedia Commons** (no key required) or **Pexels** (requires optional Pexels API key), cached in `tf_img/`.
-  - Clips with `videoQuery` can pull lightweight **Pexels** stock `.mp4` clips when a Pexels API key is configured, cached in `tf_vid/`.
-
----
-
-## Voice Providers, Multi-Character Routing & 48 kHz Stereo Mastering
-
-### Voice Normalization & Pronunciation (`TagalogNarrationValidator`, `TagalogPhoneticNormalizer`)
-Before speech synthesis, TWIS cleans stage directions and strips `[media: ...]` / `@media` directives, normalizes Filipino/English currency and acronyms (e.g., `₱` → `piso`, `%` → `porsyento`, `GCash` → `ji-kash`), and applies entries from your editable **Pronunciation Dictionary** in **Settings**.
-
-### 3 Selectable Voice Providers
-**One provider is used across the entire render** (providers are never silently mixed mid-video; if a provider fails mid-batch, TWIS prompts you to retry the entire video on an available alternative):
-1. **ElevenLabs** (`ElevenLabsClient`): Cloud AI voices with exact word-level timestamps for captions, rotating multi-key pool with pre-flight character quota checks, configurable base URL and model ID (default `eleven_v4`), 6 built-in voice presets + custom Voice IDs.
-2. **Edge Voice** (`EdgeTtsClient`): Free Microsoft Read Aloud neural voices (defaults: `fil-PH-BlessicaNeural` and `fil-PH-AngeloNeural`), no login or API key required.
-3. **Phone Voice** (`PhoneTtsProvider`): 100% offline Android `TextToSpeech` using voices installed on the device.
-
-### Multi-Character Routing & Extra Character Voices (`ExtraVoicesCard`)
-- **Primary Voice:** Default narrator (`narrator`).
-- **Secondary Voice & Secondary Speaker Map:** Maps editable character tags (default: `cat`, `elder`, `lola`, `secondary`) to your secondary voice across all providers.
-- **Unlimited Extra Character Voices:** Tap **+1 Slot** or **+3 Slots** in **Studio** to create named character slots, bind comma-separated speaker tags (e.g. `doctor, guard`), assign provider-specific Voice IDs, and test voices in 1 tap.
-
-### 48 kHz Stereo Audio Mastering (`Audio48kStereoMaster`, `AudioPcmStitcher`, `SonicPitchShifter`, `SfxTimelineMixer`)
-1. **De-Thump & Clean Trim:** Strips engine release artifacts, removes DC offset, and applies smooth half-cosine fades.
-2. **Duration-Preserving WSOLA Pitch Shift:** Adjustable `-1.50 st` to `+1.00 st` without altering speech timing (`SonicPitchShifter`).
-3. **Voice Shaping:** Stateful 2nd-order Butterworth **80 Hz HPF** + **3 kHz (+2.5 dB)** vocal presence EQ.
-4. **4 Selectable BGM Modes + Sidechain Auto-Ducking:**
-   - **None (Off)** (`0.0x` gain)
-   - **Dark Horror Drone** (built-in atmospheric drone)
-   - **Ambient Lo-Fi Synth** (built-in 84 BPM chill synth)
-   - **Custom Audio** (import `.mp3`, `.wav`, `.m4a`, `.aac`, or `.ogg`)
-   - Continuous **RMS sidechain ducking** with a **750 ms smooth release** that holds smoothly across short inter-scene gaps.
-5. **Niche Mastering Presets & Swoosh Toggle (Settings):**
-   - **Horror / Docu Noir:** `-0.85 st` deep voice, dark ambience bed on, scene swoosh off.
-   - **Explainer / Other Niche:** `0.00 st` natural voice, dark ambience bed off, scene swoosh on.
-   - **Scene Transition Swoosh:** Optional automatic inter-scene whoosh cuts.
-6. **SFX Engine (Freesound CC0 + Built-In Synth):** Downloads and caches real CC0 sound effects in `tf_sfx/` when a **Freesound API key** is provided, or synthesizes effects cleanly offline (including `WHOOSH_CUT`, `POP_CALLOUT`, `SUB_BASS_IMPACT`, `HEARTBEAT_THUMP`, `ELECTRIC_HUM`, `DOOR_KNOCK_3X`, `TENSION_RISER`) with a 45 Hz sub-bass bus high-pass filter.
-7. **Broadcast Limiter & M4A Encoding:** Final stereo mix passes through a **-1.0 dBFS soft-knee brickwall limiter**, appends an exact **1.5-second digital silence tail**, and encodes to **48 kHz stereo AAC (`.m4a`)** via `CleanM4aMuxer`.
+#### 4. Minimal Copy-Paste HTML5 Template Skeleton
+```html
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta id="vp-meta" name="viewport" content="width=1080,height=1920,initial-scale=1.0,user-scalable=no" />
+<style>html,body,canvas{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#07080B;display:block;}</style>
+</head>
+<body>
+<canvas id="stage" width="1080" height="1920"></canvas>
+<script id="storyboard-data" type="application/json">
+[
+  { "scene_id": 1, "speaker": "narrator", "narration": "Panimulang eksena.", "media": "intro_clip.mp4" },
+  { "scene_id": 2, "speaker": "narrator", "narration": "Pangalawang eksena.", "media": "evidence.jpg" }
+]
+</script>
+<script>
+const STORYBOARD_SCENES = JSON.parse(document.getElementById('storyboard-data').textContent);
+let durations = STORYBOARD_SCENES.map(() => 4.0);
+const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
+window.setAspectRatio = (r) => {
+  const dims = { '16:9':[1920,1080], '4:3':[1440,1080], '3:4':[1080,1440], '9:16':[1080,1920] }[r] || [1080,1920];
+  canvas.width = dims[0]; canvas.height = dims[1];
+};
+window.setSceneTimings = (arr) => { if (Array.isArray(arr) && arr.length) durations = arr; };
+window.seekToTime = (t) => {
+  let acc = 0, idx = 0;
+  for (let i = 0; i < durations.length; i++) {
+    if (t < acc + durations[i] || i === durations.length - 1) { idx = i; break; }
+    acc += durations[i];
+  }
+  const sid = STORYBOARD_SCENES[idx].scene_id, localT = Math.max(0, t - acc);
+  ctx.fillStyle = '#07080B'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!(window.drawTfHeroVideo && window.drawTfHeroVideo(ctx, sid, localT, 0, 0, canvas.width, canvas.height, 'clean'))) {
+    window.drawTfHeroImage && window.drawTfHeroImage(ctx, sid, 0, 0, canvas.width, canvas.height, 'clean');
+  }
+};
+window.__toonforgeReady = true;
+</script>
+</body>
+</html>
+```
 
 ---
 
-## 3D Models (`.glb`), WebGL Rendering & Safe 3D Doctor
+## 3. Complete Feature Breakdown (All 5 Tabs)
 
-- **3D Models Tab (`ModelsScreen`, `GlbAssetRepository`, `GlbBinaryParser`):**
-  - Imports `.glb` files offline into `tf_assets/`, verifies magic header/version, lists mesh/material/texture/animation/triangle counts, flags oversized files (>10 MB / >30k tris) or unsupported glTF extensions, and generates `https://tf-assets.local/tf_assets/<name>.glb` URLs for Three.js scenes.
-- **Static 3D HTML Check (Studio):**
-  - Automatically appears in **Studio** whenever your script contains WebGL/Three.js markup, auditing referenced `.glb` assets and geometry warnings before you render.
-- **Safe 3D Mode & 3D Doctor (`Safe3dSupport`, `Doctor3dRunner`, `assets/doctor_3d_test.html`):**
-  - Runs an on-device WebGL probe measuring GPU renderer string, WebGL version, max texture size, software-renderer detection, average frame render time, non-blank output, frame progression, and context stability.
-  - Supports **Auto (3D Doctor)** plus manual overrides:
-    - **Tier 0 • Standard:** Full WebGL + PixelCopy capture.
-    - **Tier 1 • Safe WebGL:** WebGL1 fallback, antialias off, default GPU preference.
-    - **Tier 2 • Compatibility:** Safe WebGL + direct canvas capture (`toDataURL`; excludes HTML DOM overlays).
-  - If a 3D render hits a WebGL context failure mid-export, TWIS offers a 1-tap **Retry in Safe 3D mode** dialog and remembers the working tier for that device.
+### Tab 1: `Studio` (`StudioScreen.kt`)
+- **Top Step Jump Pills:** `01 Script`, `02 Media & Audio`, `03 Export` scroll smoothly to each card.
+- **01 Direct Script:** Import `.html`/`.svg`/`.json`/`.txt` (`OpenDocument`), 1-tap **Auto-Paste** from clipboard, live **Preview** shortcut, Clear.
+- **02 Media & Audio (Collapsible Accordions):**
+  - **Media Vault (By Filename):** Android zero-permission `PickMultipleVisualMedia(ImageAndVideo)` picker; stores up to **512 MB** per file in `filesDir/tf_media/`. Shows `PHOTO`/`VIDEO` badges, exact filenames, file sizes, 1-tap **Copy Filename**, Delete, and Clear Vault. Re-uploading the same filename overwrites cleanly and invalidates stale image/video caches.
+  - **Per-Scene Override (Optional):** Pin a video or photo directly to a chosen `Scene #` (`PickVisualMedia(ImageAndVideo)`).
+  - **Strict Visual Resolution Priority:**
+    1. **Per-Scene Override** (`Scene #` manual attachment)
+    2. **Script Media Filename in Media Vault** (exact match, then case-insensitive fallback)
+    3. **Optional Stock Query** (`videoQuery` / `imageQuery`) or clean `#07080B` Obsidian stage (unmatched scenes never steal another scene's named asset)
+  - **Background Music (BGM):** Choose `None (Off)`, `Dark Horror Drone`, `Ambient Lo-Fi Synth` (84 BPM), or `Custom Audio` (`.mp3` / `.wav` / `.m4a` / `.aac` / `.ogg`).
+  - **Static 3D HTML Check Card:** Appears automatically when the script contains WebGL/Three.js, reporting missing `.glb` assets, triangle/file-size warnings, or missing `__toonforgeReady = false` contracts, with 1-tap access to **3D Doctor**.
+- **03 Export Format & Voices:**
+  - **2×2 Aspect Ratio Grid:** `9:16 Vertical` (`1080×1920`), `16:9 Widescreen` (`1920×1080`), `4:3 Classic` (`1440×1080`), `3:4 Portrait` (`1080×1440`) — with automatic encoder fallback scaling (`720×1280`, `1280×720`, `960×720`, `720×960`).
+  - **Export Quality:** `Low (6 Mbps)`, `Standard (9 Mbps)`, `High (12 Mbps)`.
+  - **Captions & Subtitles:** **Burned-In Captions** toggle, 5 presets (*Classic Dark*, *Bold Cyan*, *No Pill Outline*, *Warm Paper*, *Neon Mint*), and **Export `.SRT` Sidecar** toggle (`Downloads/ToonForgeTagalog`).
+  - **Voice Slots:** Primary Voice ID (default `N2IVS1w4EtoT3dr4eOWO`), Secondary Voice ID, and **Extra Character Voices** (`+1 Slot` / `+3 Slots`, custom character label, comma-separated speaker tags, provider-specific voice IDs, and 1-tap voice test).
+- **Floating Action Dock, Batch Queue & Checkpoints:**
+  - **Generate Video** / **Render Batch (N)** + **Queue** button (up to **5 videos** max in `VideoGenerationService.MAX_BATCH_QUEUE_SIZE`), **Resume Checkpoint** / **Discard** card when an interrupted render checkpoint exists, live 5-step pipeline card (`Script` → `Audio` → `Art` → `Puppet Render` → `Muxing`), and **Copy Diagnostic Log** (automatically scrubs API keys).
+
+### Tab 2: `Preview` (`PreviewScreen.kt`)
+- Live WebView stage synced to real generated audio checkpoint timings (if available) or estimated speech timings.
+- Transport bar: **Restart**, **Previous Scene**, **Play/Pause**, **Next Scene**, timeline slider, time readout, active scene badge + speaker + narration card.
+- Renders a **WYSIWYG Burned-In Caption Overlay** matching your active `CaptionStylePreset` whenever burned-in captions are enabled.
+- Handles `onRenderProcessGone` crash recovery (**Reload Preview**), JS error banners, async `.glb` readiness checks, and automatic paused canvas redraw once async `.mp4`/photo frames finish decoding.
+
+### Tab 3: `Models` (`ModelsScreen.kt`)
+- Imports local `.glb` files into `filesDir/tf_assets/`.
+- Runs `GlbBinaryParser` to inspect header magic/version, meshes, materials, textures, animations, estimated triangles, warnings (`> 10 MB` or `> 30,000 triangles`), and unsupported required extensions (e.g. Draco/BasisU/Meshopt).
+- Copies `https://tf-assets.local/tf_assets/<name>.glb` to clipboard in 1 tap.
+
+### Tab 4: `Videos` (`VideosScreen.kt`)
+- Lists exported MP4s in `Movies/ToonForgeTagalog` with cover thumbnails, duration badges, MB sizes, and timestamps.
+- Plays videos inside an in-app **Media3 ExoPlayer** dialog that adapts dynamically to `9:16`, `16:9`, `4:3`, or `3:4` video dimensions, plus native Android **Share**, **Delete**, and **Refresh**.
+
+### Tab 5: `Settings` (`SettingsScreen.kt`)
+- **Voice Provider Switcher:** `ElevenLabs` (default `eleven_v4`, presets `eleven_v4`, `eleven_v4_turbo`, `eleven_multilingual_v2`, 6 built-in voice presets, multi-key rotation + remaining credit inspector, custom Base URL), `Edge Voice` (`fil-PH-BlessicaNeural` / `fil-PH-AngeloNeural`), or `Phone Voice` (offline Android TTS).
+- **Narration Speed (`0.85×`–`1.15×`)**.
+- **Video Quality & Captions** (synced with Studio) + live caption sample banner.
+- **Safe 3D Mode & 3D Doctor:** `Auto (3D Doctor)`, `Tier 0 • Standard` (WebGL + PixelCopy), `Tier 1 • Safe WebGL` (WebGL1, antialias off), `Tier 2 • Compatibility` (direct `toDataURL` canvas capture without DOM overlays). Runs hardware benchmark probe (`assets/doctor_3d_test.html`) and auto-recovers on mid-render context loss.
+- **Secondary Speaker Map:** Editable list of speaker aliases routed to Secondary Voice (defaults: `cat`, `elder`, `lola`, `secondary`).
+- **48 kHz Audio Mastering & Niche Presets:**
+  - *Horror / Docu Noir* (`-0.85 st` WSOLA pitch, dark ambience on, transition swoosh off) vs *Explainer / Other Niche* (`0.00 st`, dark ambience off, swoosh on).
+  - **Voice Pitch Shift (WSOLA)** slider (`-1.50 st` to `+1.00 st`, duration-preserving).
+  - **Scene Transition Swoosh** toggle.
+- **Background Music & Sidechain Source:** 4 BGM modes + custom audio import.
+- **CC0 Sound Effects (Freesound APIv2 + Cache):** Optional Freesound API key for CC0 SFX auto-downloads (`tf_sfx/`) + offline procedural horror/UI synth fallback + cache clear.
+- **Documentary & B-Roll (Wikimedia Commons + Pexels + Caches):** Keyless Wikimedia Commons photo search, optional **Pexels API key** for fallback B-roll images/clips, plus cache counters & Clear buttons for `tf_img/` and `tf_vid/`.
+- **Editable Pronunciation Dictionary:** Custom word → phonetic replacement rules applied before TTS (e.g., `₱` → `piso`, `%` → `porsyento`, `GCash` → `ji-kash`).
 
 ---
 
-## Export Pipeline, Batch Queue, Checkpoints & Thermal Guard
+## 4. End-to-End Rendering & Audio Pipelines
 
-### Aspect Ratios, Bitrates & Captions
-- **4 Aspect Ratios** (with automatic hardware-codec scaling fallback if a device encoder rejects native dimensions):
-  - **9:16 Vertical** — `1080×1920` (fallback `720×1280`)
-  - **16:9 Widescreen** — `1920×1080` (fallback `1280×720`)
-  - **4:3 Classic** — `1440×1080` (fallback `960×720`)
-  - **3:4 Portrait** — `1080×1440` (fallback `720×960`)
-- **3 Video Quality Bitrates:** **Low (6 Mbps)**, **Standard (9 Mbps)**, **High (12 Mbps)**.
-- **Captions & Subtitles:**
-  - **Burned-In Captions** toggle with **5 Karaoke Presets** (*Classic Dark*, *Bold Cyan*, *No Pill Outline*, *Warm Paper*, *Neon Mint*) previewed live in **Settings** and **Preview**.
-  - **Export `.SRT` Sidecar** toggle saves synchronized `.srt` subtitles into `Downloads/ToonForgeTagalog`.
+### A. Video Pipeline (`DeterministicVideoExporter` & `ExternalClipFrameSource`)
+- **MP4 Live Preview:** Extracts **12fps** JPEG frames into `tf_vid/` (loops `<1s` clips seamlessly, handles clips up to 512 MB).
+- **MP4 Export Decoding:** Uses hardware **`MediaCodec`** with a **2-decoder LRU pool** (prevents `OMX` hardware decoder exhaustion on multi-scene timelines) and falls back cleanly to **`MediaMetadataRetriever`** when needed.
+- **Photos:** EXIF-orientation aware decoding (`ImageAssetRepository`) rendered with smooth Ken Burns motion on `#07080B` Obsidian backdrop.
+- **Frame Encoding:** Deterministic **30fps** capture via `SceneCompositor` (for user media/JSON/plain text) or `WebViewFrameRenderer` (for HTML/SVG/Three.js) pushed into an **EGL14** surface feeding **`MediaCodec` (`video/avc`) + `MediaMuxer`**.
+- **Thermal Guard & Checkpoints:** Monitors device thermal state (`ThermalGuardTracker`) every ~100 frames and commits segment checkpoints (`RenderCheckpointManager`) so long or interrupted renders resume safely without re-paying TTS costs.
 
-### Foreground Service, Batch Queue, Checkpoints & Thermal Safety (`VideoGenerationService`)
-- **Batch Render Queue:** Stage up to **5 videos** (`MAX_BATCH_QUEUE_SIZE = 5`) from **Studio**, add more while a render is already running, inspect queued topics, remove items, or cancel the whole batch.
-- **Segment Checkpoints & Resume (`RenderCheckpointManager`):** Saves rendered progress periodically so interrupted or paused renders can be resumed from the saved checkpoint card (or discarded cleanly) without regenerating TTS audio from scratch.
-- **Thermal Throttling Guard (`ThermalGuardTracker`):** Checks Android thermal status roughly every 100 frames and pauses safely to let the device cool down if severe thermal throttling is reported.
-- **Completion Notification & Diagnostic Logs:** Posts a high-importance notification (`TWIS • Render Complete`) when finished (tapping opens **Videos** directly). Diagnostic logs scrub any API keys automatically before copying to clipboard.
+### B. 48 kHz Stereo Audio Mastering (`Audio48kStereoMaster`, `AudioPcmStitcher`)
+1. De-thump trim + DC offset removal + half-cosine de-click fades on each TTS clip.
+2. Duration-preserving **WSOLA pitch shift** (`SonicPitchShifter`).
+3. Stateful 2nd-order Butterworth **80 Hz HPF** + **3 kHz (+2.5 dB)** vocal presence EQ.
+4. Continuous **BGM mixing + RMS sidechain auto-ducking** (750 ms smooth release across scene cuts).
+5. **SFX timeline mixing** (`SfxTimelineMixer`) with 45 Hz sub-bass bus HPF.
+6. **-1.0 dBFS soft-knee brickwall limiter** + **1.5s digital silence tail** → **48 kHz stereo AAC (`.m4a`)** via `CleanM4aMuxer`.
 
 ---
 
-## Configuration & Storage Overview
+## 5. Codebase Architecture Map (For Engineering AIs)
 
-**Zero build-time keys or secrets are needed.** All optional keys live strictly inside the **Settings** tab via **Jetpack DataStore**:
-- **ElevenLabs API Key(s):** Optional (required only when using ElevenLabs TTS).
-- **Pexels API Key:** Optional (enables stock Pexels B-roll image/clip fallback).
-- **Freesound API Key:** Optional (enables CC0 SFX auto-downloads; built-in synth SFX work offline without any key).
+```text
+app/src/main/java/com/example/
+├── MainActivity.kt                  # Single-activity Compose host, 5-tab NavigationBar, TTS/3D fallback dialogs, POST_NOTIFICATIONS
+├── ui/
+│   ├── viewmodel/MainViewModel.kt   # Central state, script preview sync, queue management, settings updates, logs
+│   ├── screens/                     # StudioScreen, PreviewScreen, ModelsScreen, VideosScreen, SettingsScreen,
+│   │                                # ExtraVoicesCard, RenderPresetComponents, Safe3dUiComponents, StudioProComponents, TtsSettingsComponents
+│   ├── icons/                       # Local vector icons (replaces 84 MB material-icons-extended JAR)
+│   └── theme/                       # Obsidian/Gold/Coral/Cyan M3 palette, Typography, Shapes
+├── model/
+│   ├── StoryModels.kt               # Core enums & models: VideoAspectRatio, CaptionStylePreset, VideoQualityPreset,
+│   │                                # TtsProviderType, BgmSourceMode, Safe3dMode/Tier, AudioMasteringPresets, StudioSettings
+│   └── AnimationStyle.kt            # Animation/visual style definitions
+├── script/
+│   ├── DirectStoryboardParser.kt    # Auto-detects HTML/SVG vs JSON vs Plain Text; binds mediaFile & embedded scenes
+│   ├── JsonSanitizer.kt             # Fence stripping, truncated JSON repair, schema normalization
+│   └── TagalogNarrationValidator.kt # Cleans stage directions, media directives, and Eleven v4 tags
+├── data/
+│   ├── MediaVaultRepository.kt      # Exact-filename storage (filesDir/tf_media/), 512 MB cap, URL interception, cache invalidation
+│   ├── GlbAssetRepository.kt        # Local .glb asset storage (filesDir/tf_assets/) & remote .glb caching
+│   ├── SettingsDataStore.kt         # Jetpack DataStore persistence for StudioSettings
+│   ├── VideoGalleryRepository.kt    # MediaStore query/save/delete for Movies/ToonForgeTagalog & Downloads/ToonForgeTagalog
+│   └── BuiltInPrompts.kt            # Built-in ElevenLabs voice presets
+├── render/
+│   ├── DeterministicVideoExporter.kt# EGL14 + MediaCodec H.264 30fps encoder + Audio/Video muxing + Thermal & Checkpoint hooks
+│   ├── ExternalClipFrameSource.kt   # MediaCodec 2-decoder LRU + MediaMetadataRetriever fallback for .mp4 scene clips
+│   ├── SceneCompositor.kt           # Compositing engine for local MP4s, EXIF photos, HUD/pills, and Obsidian backdrop
+│   ├── UserMediaPreviewBuilder.kt   # Generates deterministic HTML host for JSON/Plain Text live Preview
+│   ├── WebViewFrameRenderer.kt      # Synchronous WebView frame stepper, TF_IMAGES/TF_VIDEOS/TF_MEDIA_FILES injectors, WebGL shim
+│   ├── Safe3dSupport.kt / Doctor3dRunner.kt # Tier 0/1/2 WebGL compatibility & hardware diagnostic probe
+│   ├── GlbBinaryParser.kt / HtmlContractValidator.kt # Offline .glb inspection & static Three.js contract checks
+│   ├── KaraokeCaptionRenderer.kt / SrtSubtitleGenerator.kt # Word-timed burned-in karaoke captions & .srt sidecars
+│   └── RenderHealthUtils.kt / PreviewTimelineHelper.kt / Easing.kt / WorldFxAndCaptionRenderer.kt
+├── tts/
+│   ├── ElevenLabsClient.kt / EdgeTtsClient.kt / PhoneTtsProvider.kt / TtsProvider.kt
+│   ├── Audio48kStereoMaster.kt / AudioPcmStitcher.kt / AudioMasteringDsp.kt / SonicPitchShifter.kt / CleanM4aMuxer.kt
+│   ├── SfxTimelineMixer.kt / SfxAssetRepository.kt
+│   ├── ImageAssetRepository.kt / VideoClipRepository.kt # Cache & optional Wikimedia/Pexels fetchers + 12fps preview extractor
+│   └── TagalogPhoneticNormalizer.kt / TtsTextUtils.kt
+├── service/
+│   ├── VideoGenerationService.kt    # Foreground service, 5-step orchestrator, Batch Queue (max 5), Resume, Notifications
+│   ├── RenderCheckpointManager.kt   # Segment checkpoint persistence & resume state
+│   ├── PipelineProgressBus.kt       # Live progress/error/fallback prompt StateFlow bus
+│   └── DiagnosticLogBuffer.kt       # Scrubbed in-memory diagnostic log buffer
+├── art/                             # ProceduralBackdropGenerator, EnvironmentRenderer, MagicByteValidator
+└── net/                             # SharedHttpClients (Cloudflare/Google DoH fallback), NetworkPreflightHelper
+```
 
-### App Data & Export Locations
-- **Exported Videos:** `Movies/ToonForgeTagalog` (via Android MediaStore)
-- **Exported `.srt` Subtitles:** `Downloads/ToonForgeTagalog`
-- **Media Vault (Exact Filenames):** `filesDir/tf_media/`
-- **3D `.glb` Assets:** `filesDir/tf_assets/`
-- **Internal Caches (clearable in Settings):** `tf_sfx/` (SFX), `tf_img/` (Images), `tf_vid/` (Extracted/Cached Video Frames & Clips)
+### Storage & Output Paths
+- **Media Vault:** `context.filesDir/tf_media/` (exact filenames)
+- **3D `.glb` Models:** `context.filesDir/tf_assets/`
+- **Caches (clearable in Settings):** `tf_sfx/`, `tf_img/`, `tf_vid/`
+- **Exported Videos:** `Movies/ToonForgeTagalog/*.mp4`
+- **Exported Subtitles:** `Downloads/ToonForgeTagalog/*.srt`
 
 ---
 
-## Building Locally (Android Studio / CLI)
+## 6. Build, Testing & Engineering Rules
 
-1. Ensure `debug.keystore` exists once after cloning (decode `debug.keystore.base64` if present, or generate a debug keystore):
+- **Do NOT touch signing configs or `debug.keystore`:** `signingConfigs` (`release` and `debugConfig`) in `app/build.gradle.kts` are wired for automated builds. Keep `namespace = "com.example"` unchanged.
+- **No Emulator / Instrumented Tests:** Unit and Android-framework tests run fast on JVM via **Robolectric** (`app/src/test/java/com/example/...`).
+
+### Local Setup & Verification Commands
+1. Ensure `debug.keystore` exists once after cloning:
    ```bash
    if [ -f debug.keystore.base64 ]; then
      base64 -d debug.keystore.base64 > debug.keystore
@@ -200,7 +286,7 @@ Before speech synthesis, TWIS cleans stage directions and strips `[media: ...]` 
      keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
    fi
    ```
-2. Open the project in **Android Studio** (Gradle `9.3.1`), or run from the CLI:
+2. Run all JVM + Robolectric unit tests and build the debug APK:
    ```bash
    ./gradlew :app:testDebugUnitTest
    ./gradlew :app:assembleDebug
@@ -209,6 +295,6 @@ Before speech synthesis, TWIS cleans stage directions and strips `[media: ...]` 
 
 ---
 
-## GitHub Actions CI
+## 7. GitHub Actions CI
 
 Pushing or opening a pull request to `main` or `master` runs `.github/workflows/android-build.yml`, executes `:app:testDebugUnitTest`, builds `app-debug.apk`, and uploads the APK artifact. Optional repository secrets (`KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`) also enable signed `assembleRelease` builds.
