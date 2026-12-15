@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class VideoCacheStats(
     val clipCount: Int,
@@ -87,13 +88,15 @@ class VideoClipRepository(
 
     companion object {
         const val TF_VID_DIR_NAME = "tf_vid"
-        const val TARGET_WIDTH = 640
-        const val TARGET_HEIGHT = 360
-        const val JPEG_QUALITY = 80
+        const val TARGET_WIDTH = 1920
+        const val TARGET_HEIGHT = 1080
+        const val MAX_TARGET_LONG_EDGE = 1920
+        const val JPEG_QUALITY = 92
         const val EXTRACTION_FPS = 12
         const val MIN_EXTRACTED_FRAMES = 12
         const val MAX_DURATION_SEC = 10
         const val MAX_FRAMES = EXTRACTION_FPS * MAX_DURATION_SEC // 120 frames max
+        const val CACHE_FORMAT_VERSION = 2
         const val MAX_VIDEO_DOWNLOAD_BYTES = 50L * 1024L * 1024L
         const val MAX_LOCAL_VIDEO_COPY_BYTES = 512L * 1024L * 1024L
         const val MIN_VALID_FRAME_BYTES = 256L
@@ -304,13 +307,40 @@ class VideoClipRepository(
         fun selectBestPexelsVideoUrl(jsonText: String): String? =
             parsePexelsVideoCandidates(jsonText).firstOrNull()?.url
 
+        fun computeTargetDimensions(
+            sourceWidth: Int,
+            sourceHeight: Int,
+            rotationDeg: Int = 0,
+            maxLongEdge: Int = MAX_TARGET_LONG_EDGE
+        ): Pair<Int, Int> {
+            if (sourceWidth <= 0 || sourceHeight <= 0) {
+                return TARGET_WIDTH to TARGET_HEIGHT
+            }
+            val normRot = ((rotationDeg % 360) + 360) % 360
+            val effW = if (normRot == 90 || normRot == 270) sourceHeight else sourceWidth
+            val effH = if (normRot == 90 || normRot == 270) sourceWidth else sourceHeight
+            val safeMax = maxLongEdge.coerceAtLeast(320)
+            val longEdge = max(effW, effH)
+            if (longEdge <= safeMax) {
+                val evenW = (effW and 1.inv()).coerceAtLeast(2)
+                val evenH = (effH and 1.inv()).coerceAtLeast(2)
+                return evenW to evenH
+            }
+            val scale = safeMax.toDouble() / longEdge.toDouble()
+            val scaledW = ((effW * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
+            val scaledH = ((effH * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
+            return scaledW to scaledH
+        }
+
         fun readCachedFrameCount(clipDir: File): Int {
             if (!clipDir.isDirectory) return 0
             val readyFile = File(clipDir, READY_MARKER_FILE)
             if (!readyFile.isFile) return 0
-            val count = runCatching {
-                JSONObject(readyFile.readText(Charsets.UTF_8)).optInt("frameCount", 0)
-            }.getOrDefault(0)
+            val meta = runCatching {
+                JSONObject(readyFile.readText(Charsets.UTF_8))
+            }.getOrNull() ?: return 0
+            if (meta.optInt("version", 1) < CACHE_FORMAT_VERSION) return 0
+            val count = meta.optInt("frameCount", 0)
             if (count < MIN_EXTRACTED_FRAMES) return 0
             val firstFrame = File(clipDir, frameFilename(0))
             val lastFrame = File(clipDir, frameFilename(count - 1))
@@ -319,12 +349,18 @@ class VideoClipRepository(
             return count
         }
 
-        fun writeReadyMarker(clipDir: File, frameCount: Int) {
+        fun writeReadyMarker(
+            clipDir: File,
+            frameCount: Int,
+            width: Int = TARGET_WIDTH,
+            height: Int = TARGET_HEIGHT
+        ) {
             val readyObj = JSONObject().apply {
+                put("version", CACHE_FORMAT_VERSION)
                 put("frameCount", frameCount)
                 put("fps", EXTRACTION_FPS)
-                put("width", TARGET_WIDTH)
-                put("height", TARGET_HEIGHT)
+                put("width", width)
+                put("height", height)
             }
             File(clipDir, READY_MARKER_FILE).writeText(readyObj.toString(), Charsets.UTF_8)
         }
@@ -438,6 +474,8 @@ class VideoClipRepository(
             retriever: MediaMetadataRetriever,
             outputClipDir: File
         ): Int {
+            var resolvedWidth = TARGET_WIDTH
+            var resolvedHeight = TARGET_HEIGHT
             val writtenCount = runCatching {
                 if (!outputClipDir.exists()) {
                     outputClipDir.mkdirs()
@@ -447,6 +485,15 @@ class VideoClipRepository(
                     ?.toLongOrNull()
                     ?.coerceAtLeast(0L)
                     ?: 0L
+                val metaWidth = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    ?.toIntOrNull()
+                    ?: 0
+                val metaHeight = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    ?.toIntOrNull()
+                    ?: 0
+                val downsampleLargeSource = max(metaWidth, metaHeight) > MAX_TARGET_LONG_EDGE
 
                 val extractDurationMs = if (durationMs > 0L) {
                     minOf(durationMs, MAX_DURATION_SEC * 1000L)
@@ -459,9 +506,10 @@ class VideoClipRepository(
                 val targetFrameCount = rawTargetFrameCount.coerceAtLeast(MIN_EXTRACTED_FRAMES)
                 val clipDurationUs = (durationMs.takeIf { it > 0L } ?: 1000L) * 1000L
 
-                val targetBitmap = Bitmap.createBitmap(TARGET_WIDTH, TARGET_HEIGHT, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(targetBitmap)
+                var targetBitmap: Bitmap? = null
+                var canvas: Canvas? = null
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                var initializedDims = false
 
                 var count = 0
                 try {
@@ -472,13 +520,13 @@ class VideoClipRepository(
                         } else {
                             rawTimeUs
                         }
-                        var srcBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        var srcBitmap = if (downsampleLargeSource && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                             runCatching {
                                 retriever.getScaledFrameAtTime(
                                     timeUs,
                                     MediaMetadataRetriever.OPTION_CLOSEST,
-                                    TARGET_WIDTH * 2,
-                                    TARGET_HEIGHT * 2
+                                    MAX_TARGET_LONG_EDGE,
+                                    MAX_TARGET_LONG_EDGE
                                 )
                             }.getOrNull()
                         } else {
@@ -503,20 +551,41 @@ class VideoClipRepository(
                             val srcH = srcBitmap.height
                             if (srcW <= 0 || srcH <= 0) continue
 
-                            val scale = max(
-                                TARGET_WIDTH.toFloat() / srcW.toFloat(),
-                                TARGET_HEIGHT.toFloat() / srcH.toFloat()
-                            )
-                            val drawW = srcW * scale
-                            val drawH = srcH * scale
-                            val dx = (TARGET_WIDTH - drawW) / 2f
-                            val dy = (TARGET_HEIGHT - drawH) / 2f
-                            val dstRect = RectF(dx, dy, dx + drawW, dy + drawH)
+                            if (!initializedDims) {
+                                val dims = computeTargetDimensions(srcW, srcH, rotationDeg = 0)
+                                resolvedWidth = dims.first
+                                resolvedHeight = dims.second
+                                initializedDims = true
+                            }
 
-                            canvas.drawBitmap(srcBitmap, null, dstRect, paint)
                             val outFile = File(outputClipDir, frameFilename(count))
-                            FileOutputStream(outFile).use { fos ->
-                                targetBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                            if (srcW == resolvedWidth && srcH == resolvedHeight) {
+                                FileOutputStream(outFile).use { fos ->
+                                    srcBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                                }
+                            } else {
+                                val dstBmp = targetBitmap ?: Bitmap.createBitmap(
+                                    resolvedWidth,
+                                    resolvedHeight,
+                                    Bitmap.Config.ARGB_8888
+                                ).also {
+                                    targetBitmap = it
+                                    canvas = Canvas(it)
+                                }
+                                val scale = max(
+                                    resolvedWidth.toFloat() / srcW.toFloat(),
+                                    resolvedHeight.toFloat() / srcH.toFloat()
+                                )
+                                val drawW = srcW * scale
+                                val drawH = srcH * scale
+                                val dx = (resolvedWidth - drawW) / 2f
+                                val dy = (resolvedHeight - drawH) / 2f
+                                val dstRect = RectF(dx, dy, dx + drawW, dy + drawH)
+
+                                canvas?.drawBitmap(srcBitmap, null, dstRect, paint)
+                                FileOutputStream(outFile).use { fos ->
+                                    dstBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+                                }
                             }
                             if (outFile.isFile && outFile.length() >= MIN_VALID_FRAME_BYTES) {
                                 count++
@@ -528,13 +597,13 @@ class VideoClipRepository(
                         }
                     }
                 } finally {
-                    runCatching { if (!targetBitmap.isRecycled) targetBitmap.recycle() }
+                    runCatching { targetBitmap?.let { if (!it.isRecycled) it.recycle() } }
                 }
                 count
             }.getOrElse { 0 }
 
             if (writtenCount >= MIN_EXTRACTED_FRAMES) {
-                writeReadyMarker(outputClipDir, writtenCount)
+                writeReadyMarker(outputClipDir, writtenCount, resolvedWidth, resolvedHeight)
                 return writtenCount
             }
             runCatching { outputClipDir.deleteRecursively() }
@@ -686,7 +755,7 @@ class VideoClipRepository(
                     val urls = (0 until count).map { buildFrameUrl(clipHash, it) }
                     DiagnosticLogBuffer.record(
                         "TF_VID",
-                        "Extracted $count frames (${TARGET_WIDTH}x${TARGET_HEIGHT} @ ${EXTRACTION_FPS}fps) from attached clip for Scene $sceneId"
+                        "Extracted $count HD frames (@ ${EXTRACTION_FPS}fps, native aspect up to ${MAX_TARGET_LONG_EDGE}px) from attached clip for Scene $sceneId"
                     )
                     return VideoResolveResult(
                         sceneId = sceneId,

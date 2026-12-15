@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import java.io.Closeable
 import java.io.File
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -92,6 +93,7 @@ class ExternalClipFrameSource(
     private class RetrieverVideoHolder(
         val retriever: MediaMetadataRetriever,
         val durationMs: Long,
+        val scaledBoundPx: Int = 0,
         var lastBucketMs: Long = -1L,
         var lastBitmap: Bitmap? = null
     )
@@ -405,7 +407,27 @@ class ExternalClipFrameSource(
                 ?.toLongOrNull()
                 ?.coerceAtLeast(33L)
                 ?: 10_000L
-            RetrieverVideoHolder(retriever = retriever, durationMs = durationMs).also {
+            val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val metaRot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val normRot = ((metaRot % 360) + 360) % 360
+            val effW = if (normRot == 90 || normRot == 270) metaH else metaW
+            val effH = if (normRot == 90 || normRot == 270) metaW else metaH
+            val scaledBoundPx = if (effW > 0 && effH > 0) {
+                val coverScale = max(targetWidth.toFloat() / effW.toFloat(), targetHeight.toFloat() / effH.toFloat())
+                if (coverScale < 0.99f) {
+                    max(ceil(effW * coverScale).toInt(), ceil(effH * coverScale).toInt())
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+            RetrieverVideoHolder(
+                retriever = retriever,
+                durationMs = durationMs,
+                scaledBoundPx = scaledBoundPx
+            ).also {
                 retrieverCache[key] = it
             }
         }
@@ -418,13 +440,13 @@ class ExternalClipFrameSource(
             return holder.lastBitmap
         }
         val targetUs = targetMs * 1000L
-        var raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        var raw = if (holder.scaledBoundPx > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             runCatching {
                 holder.retriever.getScaledFrameAtTime(
                     targetUs,
                     MediaMetadataRetriever.OPTION_CLOSEST,
-                    targetWidth,
-                    targetHeight
+                    holder.scaledBoundPx,
+                    holder.scaledBoundPx
                 )
             }.getOrNull()
         } else {

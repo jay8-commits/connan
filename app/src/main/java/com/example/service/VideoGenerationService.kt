@@ -1716,7 +1716,7 @@ class VideoGenerationService : Service() {
                         PipelineStep.PUPPET_RENDER,
                         0.04f,
                         0.64f,
-                        "Extracting ${videoRequests.size} video clip(s) (12fps)..."
+                        "Extracting ${videoRequests.size} HD video clip(s) (12fps)..."
                     )
                     withContext(Dispatchers.IO) {
                         runCatching {

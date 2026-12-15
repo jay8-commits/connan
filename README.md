@@ -255,7 +255,7 @@ Splits paragraphs cleanly and parses inline `[media: filename.ext]`, `@media(fil
 | Global / URL | Behavior |
 | :--- | :--- |
 | `window.TF_IMAGES[sceneId]` & `window.drawTfHeroImage(ctx, sceneId, x, y, w, h, mode)` | Injected when scenes reference Vault/Stock images (`mode`: `""` / `"clean"`, `"noir"`, `"dossier"`). Async readiness via `window.__tfImagesReadyPromise`. |
-| `window.TF_VIDEOS[sceneId]` & `window.drawTfHeroVideo(ctx, sceneId, localTimeSec, x, y, w, h, mode)` | Injected when scenes reference `.mp4` videos (`mode`: `"clean"`, `"noir"`, `"cctv"` with REC scanlines). 12fps frames extracted cleanly; hook `window.__tfOnVideoReady` for paused redraws. |
+| `window.TF_VIDEOS[sceneId]` & `window.drawTfHeroVideo(ctx, sceneId, localTimeSec, x, y, w, h, mode)` | Injected when scenes reference `.mp4` videos (`mode`: `"clean"`, `"noir"`, `"cctv"` with REC scanlines). Extracts native-aspect HD frames (up to 1080p / 1920px, JPEG Q92 @ 12fps) with bounded sliding-window decoding; hook `window.__tfOnVideoReady` for paused redraws. |
 | `window.TF_MEDIA_FILES["name.ext"]` & `window.drawTfMediaByName(ctx, "name.jpg", x, y, w, h, mode)` | Injected when HTML references `TF_MEDIA_FILES` or `drawTfMediaByName`. Map contains all Vault URLs; **`drawTfMediaByName` draws Vault IMAGES only (not `.mp4`)**. |
 | `https://tf-assets.local/tf_media/<filename>` | Direct offline URL intercepted by `MediaVaultRepository`. |
 | `https://tf-assets.local/tf_assets/<name>.glb` | Direct offline URL intercepted by `GlbAssetRepository` for `THREE.GLTFLoader`. |
@@ -295,7 +295,7 @@ Splits paragraphs cleanly and parses inline `[media: filename.ext]`, `@media(fil
   - `16:9 Widescreen`: `1920×1080` (fallback `1280×720`)
   - `4:3 Classic`: `1440×1080` (fallback `960×720`)
   - `3:4 Portrait`: `1080×1440` (fallback `720×960`)
-- **MP4 & Photo Pipeline:** Live Preview caches `.mp4` clips at **12fps** in `tf_vid/` (loops `<1s` clips, supports up to 512 MB/file); Final Export decodes `.mp4` clips via hardware **`MediaCodec` with a 2-decoder LRU pool** (preventing hardware decoder exhaustion) and **`MediaMetadataRetriever`** fallback. Photos respect EXIF orientation with smooth Ken Burns motion.
+- **MP4 & Photo Pipeline:** Live Preview & Custom HTML cache `.mp4` clips at **12fps in native aspect ratio up to 1080p (`1920px` max edge, JPEG Q92)** in `tf_vid/` using a **bounded sliding-window LRU frame cache** in WebView (loops `<1s` clips, supports up to 512 MB/file); JSON/Plain Text Final Export decodes `.mp4` clips directly via hardware **`MediaCodec` (2-decoder LRU pool)** and aspect-safe **`MediaMetadataRetriever`** fallback. Photos respect EXIF orientation with smooth Ken Burns motion.
 - **30fps Deterministic Encoding (`DeterministicVideoExporter`):** EGL14 surface → `MediaCodec` (`video/avc`) + `MediaMuxer`. Commits segment checkpoints (`RenderCheckpointManager`) and polls device thermals every ~100 frames (`ThermalGuardTracker`, pausing to cool if `THERMAL_SEVERE`). Posts `TWIS • Render Complete` notification linking to **Videos** tab.
 - **48 kHz Stereo Audio Mastering (`Audio48kStereoMaster`):** De-thump trim + DC offset removal + half-cosine fades → duration-preserving **WSOLA pitch shift** → **80 Hz HPF + 3 kHz (+2.5 dB) vocal EQ** → continuous **BGM + 750 ms RMS sidechain ducking** → **SFX timeline mix** (45 Hz sub-bass HPF) → **-1.0 dBFS brickwall limiter** + **1.5s digital silence tail** → **48 kHz stereo AAC (`.m4a`)**.
 

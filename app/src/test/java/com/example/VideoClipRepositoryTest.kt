@@ -312,7 +312,11 @@ class VideoClipRepositoryTest {
         assertTrue(prepared.contains("window.TF_VIDEO_ELEMENTS="))
         assertTrue(prepared.contains("window.drawTfHeroVideo="))
         assertTrue(prepared.contains("window.__tfPreloadSceneVideo="))
+        assertTrue(prepared.contains("window.__tfEnsureSceneVideoFrame="))
+        assertTrue(prepared.contains("window.__tfIsSceneVideoFrameReady="))
         assertTrue(prepared.contains("window.__tfReleaseOtherSceneVideos="))
+        assertTrue(prepared.contains("MAX_CACHED_FRAMES="))
+        assertTrue(prepared.contains("imageSmoothingQuality='high'"))
         assertTrue(prepared.contains("https://tf-assets.local/tf_vid/0123456789abcdef/frame_000.jpg"))
         assertTrue(prepared.contains("m==='cctv'"))
         assertTrue(prepared.contains("m==='noir'"))
@@ -407,5 +411,42 @@ class VideoClipRepositoryTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun computeTargetDimensions_preservesPortraitAndRotationAndCaps4KTo1080p() {
+        assertEquals(1920 to 1080, VideoClipRepository.computeTargetDimensions(1920, 1080, 0))
+        assertEquals(1080 to 1920, VideoClipRepository.computeTargetDimensions(1080, 1920, 0))
+        assertEquals(1080 to 1920, VideoClipRepository.computeTargetDimensions(1920, 1080, 90))
+        assertEquals(1080 to 1920, VideoClipRepository.computeTargetDimensions(1920, 1080, 270))
+        assertEquals(1920 to 1080, VideoClipRepository.computeTargetDimensions(3840, 2160, 0))
+        assertEquals(1080 to 1920, VideoClipRepository.computeTargetDimensions(3840, 2160, 90))
+        assertEquals(720 to 1280, VideoClipRepository.computeTargetDimensions(720, 1280, 0))
+        assertEquals(1440 to 1080, VideoClipRepository.computeTargetDimensions(1440, 1080, 0))
+        assertEquals(
+            VideoClipRepository.TARGET_WIDTH to VideoClipRepository.TARGET_HEIGHT,
+            VideoClipRepository.computeTargetDimensions(0, 0, 0)
+        )
+    }
+
+    @Test
+    fun legacyV1CacheMarker_invalidatesOld360pCacheForHdReExtraction() {
+        val vidDir = tempFolder.newFolder("tf_vid_legacy")
+        val clipHash = VideoClipRepository.computeClipHash("uri:content://media/external/video/legacy360")
+        val clipDir = File(vidDir, clipHash).apply { mkdirs() }
+        val fakeJpeg = buildFakeJpegBytes(1024)
+        for (i in 0 until 12) {
+            File(clipDir, VideoClipRepository.frameFilename(i)).writeBytes(fakeJpeg)
+        }
+        // Old v1 marker without version field (640x360 cache)
+        File(clipDir, ".ready.json").writeText(
+            """{"frameCount":12,"fps":12,"width":640,"height":360}""",
+            Charsets.UTF_8
+        )
+        assertEquals(0, VideoClipRepository.readCachedFrameCount(clipDir))
+
+        // Writing current HD marker restores valid cache hit
+        VideoClipRepository.writeReadyMarker(clipDir, 12, 1080, 1920)
+        assertEquals(12, VideoClipRepository.readCachedFrameCount(clipDir))
     }
 }
